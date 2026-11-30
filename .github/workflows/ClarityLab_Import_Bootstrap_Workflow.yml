@@ -1,56 +1,89 @@
-name: Import project ZIP and build APK
+name: Import versioned ClarityLab ZIP and build APK
 
 on:
   push:
     paths:
-      - 'ClarityLab_Import.zip'
+      - 'ClarityLab_*_GitHub_Import.zip'
   workflow_dispatch:
 
 permissions:
   contents: write
 
-env:
-  IMPORT_ZIP: ClarityLab_Import.zip
+concurrency:
+  group: claritylab-import-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   import-and-build:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: Validate import archive
+      - name: Find and validate versioned source archive
+        id: source
+        shell: bash
         run: |
-          test -f "$IMPORT_ZIP"
-          unzip -t "$IMPORT_ZIP"
-
-      - name: Extract project into repository root
-        run: |
-          mkdir -p .import-tmp
-          unzip -q "$IMPORT_ZIP" -d .import-tmp
-          # Accept either a root-level project archive or one enclosing project folder.
-          if [ -f .import-tmp/settings.gradle.kts ]; then
-            rsync -a --delete --exclude='.git/' .import-tmp/ ./
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
+            archive="$(git diff-tree --no-commit-id --name-only -r "$GITHUB_SHA" \
+              | grep -E '^ClarityLab_[0-9]+\.[0-9]+\.[0-9]+_GitHub_Import\.zip$' \
+              | head -n 1 || true)"
           else
-            project_dir="$(find .import-tmp -mindepth 1 -maxdepth 2 -name settings.gradle.kts -printf '%h\n' | head -n 1)"
-            test -n "$project_dir"
-            rsync -a --delete --exclude='.git/' "$project_dir"/ ./
+            archive="$(find . -maxdepth 1 -type f \
+              -regextype posix-extended \
+              -regex './ClarityLab_[0-9]+\.[0-9]+\.[0-9]+_GitHub_Import\.zip' \
+              -printf '%f\n' | sort -V | tail -n 1)"
           fi
-          rm -rf .import-tmp "$IMPORT_ZIP"
+          test -n "$archive" || { echo 'No versioned ClarityLab source ZIP found.'; exit 1; }
+          test -f "$archive"
+          unzip -t "$archive"
+          filename_version="$(printf '%s' "$archive" | sed -E 's/^ClarityLab_([0-9]+\.[0-9]+\.[0-9]+)_GitHub_Import\.zip$/\1/')"
+          echo "archive=$archive" >> "$GITHUB_OUTPUT"
+          echo "filename_version=$filename_version" >> "$GITHUB_OUTPUT"
+
+      - name: Preserve importer workflow and extract source
+        env:
+          SOURCE_ARCHIVE: ${{ steps.source.outputs.archive }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/claritylab-import" "$RUNNER_TEMP/claritylab-workflow"
+          cp .github/workflows/ClarityLab_Import_Bootstrap_Workflow.yml "$RUNNER_TEMP/claritylab-workflow/import.yml"
+          unzip -q "$SOURCE_ARCHIVE" -d "$RUNNER_TEMP/claritylab-import"
+          if [[ -f "$RUNNER_TEMP/claritylab-import/settings.gradle.kts" ]]; then
+            project_dir="$RUNNER_TEMP/claritylab-import"
+          else
+            project_dir="$(find "$RUNNER_TEMP/claritylab-import" -mindepth 1 -maxdepth 4 -name settings.gradle.kts -printf '%h\n' | head -n 1)"
+          fi
+          test -n "$project_dir" && test -f "$project_dir/app/build.gradle.kts"
+          rsync -a --delete --exclude='.git/' "$project_dir"/ ./
+          mkdir -p .github/workflows
+          cp "$RUNNER_TEMP/claritylab-workflow/import.yml" .github/workflows/ClarityLab_Import_Bootstrap_Workflow.yml
+          rm -f "$SOURCE_ARCHIVE"
+
+      - name: Read version from imported Android project
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(sed -nE 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' app/build.gradle.kts | head -n 1)"
+          test -n "$version" || { echo 'Could not read versionName from app/build.gradle.kts'; exit 1; }
+          echo "app_version=$version" >> "$GITHUB_OUTPUT"
+          echo "Source archive version: ${{ steps.source.outputs.filename_version }}"
+          echo "Android app version: $version"
+          if [[ "$version" != "${{ steps.source.outputs.filename_version }}" ]]; then
+            echo '::warning::ZIP filename version and Android versionName differ. APK naming follows app/build.gradle.kts.'
+          fi
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v6
-        with:
-          gradle-version: '9.5.0'
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
@@ -60,28 +93,45 @@ jobs:
           yes | sdkmanager --licenses
           sdkmanager --install 'platform-tools' 'platforms;android-36' 'build-tools;36.0.0'
 
-      - name: Commit imported project files
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.5.0'
+
+      - name: Commit imported source tree
+        shell: bash
         run: |
+          set -euo pipefail
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git add -A
           if ! git diff --cached --quiet; then
-            git commit -m "Import ClarityLab project ZIP"
+            git commit -m "Import ClarityLab ${{ steps.version.outputs.app_version }} source"
             git push
           fi
 
       - name: Run unit tests and build Debug APK
         run: gradle --no-daemon --stacktrace :app:testDebugUnitTest :app:assembleDebug
 
-      - name: Build unsigned Release APK
+      - name: Build Release APK
         run: gradle --no-daemon --stacktrace :app:assembleRelease
 
-      - name: Upload APK files
+      - name: Rename APKs with app version
+        env:
+          APP_VERSION: ${{ steps.version.outputs.app_version }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          debug_apk="$(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' -print -quit)"
+          release_apk="$(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk' -print -quit)"
+          test -n "$debug_apk" && test -n "$release_apk"
+          cp "$debug_apk" "dist/ClarityLab_${APP_VERSION}_Debug.apk"
+          cp "$release_apk" "dist/ClarityLab_${APP_VERSION}_Release-unsigned.apk"
+
+      - name: Upload versioned APK artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: ClarityLab-0.1.1-apks
-          path: |
-            app/build/outputs/apk/debug/*.apk
-            app/build/outputs/apk/release/*.apk
+          name: ClarityLab-${{ steps.version.outputs.app_version }}-APKs
+          path: dist/*.apk
           if-no-files-found: error
           retention-days: 30
