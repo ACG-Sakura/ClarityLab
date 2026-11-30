@@ -21,3 +21,10 @@
 - Bumped Android versionCode to 4 and versionName to 0.1.3.
 - Fixed GitHub Actions SDK setup: removed the redundant `yes | sdkmanager --licenses` pipeline that failed with `Broken pipe` under `pipefail`.
 - Kept the development feature scope unchanged; this is a build-pipeline maintenance release.
+
+
+## 0.1.4 - 2026-11-30
+- Bumped Android versionCode to 5 and versionName to 0.1.4.
+- Updated compileSdk from API 36 to API 37 to satisfy the Compose 1.12.1 AAR metadata requirement.
+- Kept targetSdk at API 36; compileSdk and targetSdk are intentionally independent.
+- Updated the GitHub importer workflow to read compileSdk from app/build.gradle.kts and install the matching Android SDK platform automatically.
