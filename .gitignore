@@ -1,0 +1,16 @@
+.gradle/
+.idea/
+/build/
+/app/build/
+local.properties
+*.iml
+.DS_Store
+
+# Generated Android packages
+*.apk
+*.aab
+*.ap_
+
+# Local model weights are large and have per-file licensing constraints.
+local-models/
+app/src/main/assets/models/
