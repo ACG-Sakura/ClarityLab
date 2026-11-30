@@ -69,18 +69,21 @@ jobs:
           rm -rf "$RUNNER_TEMP/claritylab-import" "$RUNNER_TEMP/claritylab-workflow"
           rm -f "$SOURCE_ARCHIVE"
 
-      - name: Read and validate Android project version
-        id: version
+      - name: Read and validate Android project version and compile SDK
+        id: project
         shell: bash
         run: |
           set -euo pipefail
           version="$(sed -nE 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' app/build.gradle.kts | head -n 1)"
-          test -n "$version"
+          compile_sdk="$(sed -nE 's/^[[:space:]]*compileSdk[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p' app/build.gradle.kts | head -n 1)"
+          test -n "$version" && test -n "$compile_sdk"
           echo "app_version=$version" >> "$GITHUB_OUTPUT"
+          echo "compile_sdk=$compile_sdk" >> "$GITHUB_OUTPUT"
           if [[ "${{ steps.source.outputs.filename_version }}" != 'repository-source' && "$version" != "${{ steps.source.outputs.filename_version }}" ]]; then
             echo 'ZIP filename version does not match app versionName'
             exit 1
           fi
+          echo "Building ClarityLab $version with compileSdk $compile_sdk"
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -94,13 +97,17 @@ jobs:
           accept-android-sdk-licenses: true
 
       - name: Install Android SDK packages
+        env:
+          COMPILE_SDK: ${{ steps.project.outputs.compile_sdk }}
         shell: bash
         run: |
           set -euo pipefail
-          # setup-android@v4 has already accepted SDK licenses. Do not pipe `yes`
-          # into sdkmanager again: sdkmanager may close stdin early and cause
-          # `yes` to exit with SIGPIPE (Broken pipe) under pipefail.
-          sdkmanager --install 'platform-tools' 'platforms;android-36' 'build-tools;36.0.0'
+          # The installed Android command-line tools already have licenses accepted
+          # by setup-android@v4. Avoid piping `yes` to sdkmanager (SIGPIPE risk).
+          sdkmanager --install \
+            'platform-tools' \
+            "platforms;android-${COMPILE_SDK}" \
+            'build-tools;36.0.0'
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -114,7 +121,7 @@ jobs:
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git add -A
           if ! git diff --cached --quiet; then
-            git commit -m "Import ClarityLab ${{ steps.version.outputs.app_version }} source"
+            git commit -m "Import ClarityLab ${{ steps.project.outputs.app_version }} source"
             git push
           fi
 
@@ -126,7 +133,7 @@ jobs:
 
       - name: Package versioned APKs
         env:
-          APP_VERSION: ${{ steps.version.outputs.app_version }}
+          APP_VERSION: ${{ steps.project.outputs.app_version }}
         run: |
           set -euo pipefail
           mkdir -p dist
@@ -139,7 +146,7 @@ jobs:
       - name: Upload APK artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: ClarityLab-${{ steps.version.outputs.app_version }}-APKs
+          name: ClarityLab-${{ steps.project.outputs.app_version }}-APKs
           path: dist/*.apk
           if-no-files-found: error
           retention-days: 30
