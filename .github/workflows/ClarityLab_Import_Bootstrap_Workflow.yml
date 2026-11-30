@@ -1,0 +1,87 @@
+name: Import project ZIP and build APK
+
+on:
+  push:
+    paths:
+      - 'ClarityLab_Import.zip'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  IMPORT_ZIP: ClarityLab_Import.zip
+
+jobs:
+  import-and-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Validate import archive
+        run: |
+          test -f "$IMPORT_ZIP"
+          unzip -t "$IMPORT_ZIP"
+
+      - name: Extract project into repository root
+        run: |
+          mkdir -p .import-tmp
+          unzip -q "$IMPORT_ZIP" -d .import-tmp
+          # Accept either a root-level project archive or one enclosing project folder.
+          if [ -f .import-tmp/settings.gradle.kts ]; then
+            rsync -a --delete --exclude='.git/' .import-tmp/ ./
+          else
+            project_dir="$(find .import-tmp -mindepth 1 -maxdepth 2 -name settings.gradle.kts -printf '%h\n' | head -n 1)"
+            test -n "$project_dir"
+            rsync -a --delete --exclude='.git/' "$project_dir"/ ./
+          fi
+          rm -rf .import-tmp "$IMPORT_ZIP"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: '9.5.0'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK packages
+        run: |
+          yes | sdkmanager --licenses
+          sdkmanager --install 'platform-tools' 'platforms;android-36' 'build-tools;36.0.0'
+
+      - name: Commit imported project files
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -A
+          if ! git diff --cached --quiet; then
+            git commit -m "Import ClarityLab project ZIP"
+            git push
+          fi
+
+      - name: Run unit tests and build Debug APK
+        run: gradle --no-daemon --stacktrace :app:testDebugUnitTest :app:assembleDebug
+
+      - name: Build unsigned Release APK
+        run: gradle --no-daemon --stacktrace :app:assembleRelease
+
+      - name: Upload APK files
+        uses: actions/upload-artifact@v4
+        with:
+          name: ClarityLab-0.1.1-apks
+          path: |
+            app/build/outputs/apk/debug/*.apk
+            app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+          retention-days: 30
