@@ -44,7 +44,8 @@ jobs:
             echo 'archive=' >> "$GITHUB_OUTPUT"
             echo 'filename_version=repository-source' >> "$GITHUB_OUTPUT"
           else
-            echo 'No versioned source ZIP or imported Android project found.'; exit 1
+            echo 'No versioned source ZIP or imported Android project found.'
+            exit 1
           fi
 
       - name: Preserve importer workflow and extract source ZIP
@@ -77,7 +78,8 @@ jobs:
           test -n "$version"
           echo "app_version=$version" >> "$GITHUB_OUTPUT"
           if [[ "${{ steps.source.outputs.filename_version }}" != 'repository-source' && "$version" != "${{ steps.source.outputs.filename_version }}" ]]; then
-            echo 'ZIP filename version does not match app versionName'; exit 1
+            echo 'ZIP filename version does not match app versionName'
+            exit 1
           fi
 
       - name: Set up JDK 17
@@ -88,12 +90,16 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
+        with:
+          accept-android-sdk-licenses: true
 
       - name: Install Android SDK packages
         shell: bash
         run: |
           set -euo pipefail
-          yes | sdkmanager --licenses >/dev/null
+          # setup-android@v4 has already accepted SDK licenses. Do not pipe `yes`
+          # into sdkmanager again: sdkmanager may close stdin early and cause
+          # `yes` to exit with SIGPIPE (Broken pipe) under pipefail.
           sdkmanager --install 'platform-tools' 'platforms;android-36' 'build-tools;36.0.0'
 
       - name: Set up Gradle
