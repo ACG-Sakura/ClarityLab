@@ -1,4 +1,4 @@
-name: Import versioned ClarityLab ZIP and build APK
+name: Import versioned ClarityLab ZIP and build Debug APK
 
 on:
   push:
@@ -63,11 +63,12 @@ jobs:
             project_dir="$(find "$RUNNER_TEMP/claritylab-import" -mindepth 1 -maxdepth 4 -name settings.gradle.kts -printf '%h\n' | head -n 1)"
           fi
           test -n "$project_dir" && test -f "$project_dir/app/build.gradle.kts"
-          rsync -a --delete --exclude='.git/' "$project_dir"/ ./
+          # Keep the uploaded, versioned import ZIP in the repository so the
+          # importer commit does not trigger a second build by deleting that ZIP.
+          rsync -a --delete --exclude='.git/' --exclude='ClarityLab_*_GitHub_Import.zip' "$project_dir"/ ./
           mkdir -p .github/workflows
           cp "$RUNNER_TEMP/claritylab-workflow/import.yml" .github/workflows/ClarityLab_Import_Bootstrap_Workflow.yml
           rm -rf "$RUNNER_TEMP/claritylab-import" "$RUNNER_TEMP/claritylab-workflow"
-          rm -f "$SOURCE_ARCHIVE"
 
       - name: Read and validate Android project version and compile SDK
         id: project
@@ -102,8 +103,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # The installed Android command-line tools already have licenses accepted
-          # by setup-android@v4. Avoid piping `yes` to sdkmanager (SIGPIPE risk).
           sdkmanager --install \
             'platform-tools' \
             "platforms;android-${COMPILE_SDK}" \
@@ -128,25 +127,20 @@ jobs:
       - name: Run unit tests and build Debug APK
         run: gradle --no-daemon --stacktrace :app:testDebugUnitTest :app:assembleDebug
 
-      - name: Build unsigned Release APK
-        run: gradle --no-daemon --stacktrace :app:assembleRelease
-
-      - name: Package versioned APKs
+      - name: Package versioned Debug APK
         env:
           APP_VERSION: ${{ steps.project.outputs.app_version }}
         run: |
           set -euo pipefail
           mkdir -p dist
           debug_apk="$(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' -print -quit)"
-          release_apk="$(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk' -print -quit)"
-          test -n "$debug_apk" && test -n "$release_apk"
+          test -n "$debug_apk"
           cp "$debug_apk" "dist/ClarityLab_${APP_VERSION}_Debug.apk"
-          cp "$release_apk" "dist/ClarityLab_${APP_VERSION}_Release-unsigned.apk"
 
-      - name: Upload APK artifacts
+      - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ClarityLab-${{ steps.project.outputs.app_version }}-APKs
+          name: ClarityLab-${{ steps.project.outputs.app_version }}-Debug-APK
           path: dist/*.apk
           if-no-files-found: error
           retention-days: 30
