@@ -1,17 +1,19 @@
 # ClarityLab Android
 
-**Version:** `0.1.9`  
+**Version:** `0.1.10`  
 **Application ID:** `com.claritylab.app`  
 **Purpose:** Local Android image enhancement; first native model path is Real-ESRGAN x4plus-anime through NCNN.  
 **Target test device:** OnePlus Ace 5 Pro / Android 16 / 16 GB RAM.
 
-## What's new in 0.1.9
+## What's new in 0.1.10
 
+- Fixed the native JNI compile error: the prebuilt NCNN Android package disables C++ exceptions, so the ClarityLab bridge now uses explicit return codes and checked allocations without `try`/`catch`.
+- Made `-fno-exceptions` and `-fno-rtti` explicit for the JNI bridge target.
 - Fixed the model-download source used by GitHub Actions. The previous `Real-ESRGAN-ncnn-vulkan` v0.2.0 Ubuntu asset is a small executable-only archive and does not contain the `.param`/`.bin` weights that ClarityLab needs.
 - Switched to the full portable Ubuntu archive published by the official `xinntao/Real-ESRGAN` v0.2.5.0 release.
 - Added a minimum archive-size guard, explicit checks for both expected Anime model files, a helpful archive-content diagnostic, and SHA-256 logging for the downloaded archive and staged model pair.
-- Advanced Android `versionCode` to `10` and `versionName` to `0.1.9`.
-- No inference algorithm or UI behavior was changed from v0.1.8; this is a build-source repair.
+- Advanced Android `versionCode` to `11` and `versionName` to `0.1.10`.
+- No UI behavior, model download source, model graph or model weights were changed from v0.1.9; this is a native build-compatibility repair.
 
 ## What works in this milestone
 
@@ -39,12 +41,12 @@ The project contains one development workflow:
 
 `.github/workflows/ClarityLab_Import_Bootstrap_Workflow.yml`
 
-1. Replace the repository's fixed-name workflow with `ClarityLab_0.1.9_Import_Bootstrap_Workflow.yml` from the BuildConfig package. Keep the filename inside GitHub exactly `ClarityLab_Import_Bootstrap_Workflow.yml` and commit this change first.
-2. Upload `ClarityLab_0.1.9_GitHub_Import.zip` to the root of `ACG-Sakura/ClarityLab` and commit it afterward.
+1. Replace the repository's fixed-name workflow with `ClarityLab_0.1.10_Import_Bootstrap_Workflow.yml` from the BuildConfig package. Keep the filename inside GitHub exactly `ClarityLab_Import_Bootstrap_Workflow.yml` and commit this change first.
+2. Upload `ClarityLab_0.1.10_GitHub_Import.zip` to the root of `ACG-Sakura/ClarityLab` and commit it afterward.
 3. The workflow validates the version, installs Android API 37.0, NDK `29.0.14206865` and CMake `3.31.6`.
 4. It downloads the NCNN `20260526` Android Vulkan package and verifies its published SHA-256.
 5. It downloads the full Ubuntu portable archive from the official Real-ESRGAN v0.2.5.0 release (not the small CLI-only archive), checks the archive size and ZIP integrity, then verifies the `realesrgan-x4plus-anime.param` and `.bin` files before staging them into APK assets.
-6. It runs `:app:testDebugUnitTest` and `:app:assembleDebug`, then uploads one artifact: `ClarityLab-0.1.9-Debug-APK`. The APK inside is `ClarityLab_0.1.9_Debug.apk`.
+6. It runs `:app:testDebugUnitTest` and `:app:assembleDebug`, then uploads one artifact: `ClarityLab-0.1.10-Debug-APK`. The APK inside is `ClarityLab_0.1.10_Debug.apk`.
 
 For a manual run, open Actions → **Import versioned ClarityLab ZIP and build Debug APK** → Run workflow. It selects the highest versioned import ZIP in the repository. The uploaded versioned ZIP is retained after source import, so the bot's follow-up commit does not trigger a duplicate build.
 

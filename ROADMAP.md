@@ -1,10 +1,12 @@
 # Development roadmap
 
-## 0.1.9 — Fix official Anime model asset source
+## 0.1.10 — JNI no-exceptions build compatibility
 
-- [x] Replace the CLI-only v0.2.0 archive URL with the full official Real-ESRGAN v0.2.5.0 Ubuntu portable bundle.
-- [x] Add early archive-size, ZIP-integrity and model-file presence checks.
-- [ ] Verify the corrected native Debug APK build in GitHub Actions.
+- [x] Remove `try`/`catch` from the JNI bridge to match the NCNN Android package's `-fno-exceptions` compiler mode.
+- [x] Replace bridge-owned temporary `std::vector` / `std::string` allocations with checked JNI string access and checked `malloc` allocations.
+- [x] Use NCNN status codes and explicit cleanup paths for native model loading and tile processing.
+- [x] Make `-fno-exceptions` and `-fno-rtti` explicit on the JNI target.
+- [ ] Verify the corrected Android native Debug APK build in GitHub Actions.
 - [ ] Test actual Vulkan inference on the OnePlus Ace 5 Pro / Adreno GPU.
 
 ## 0.1.8 — First native Real-ESRGAN Anime integration

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.10 — 2026-12-01
+
+- Fixed the native Android build failure caused by the NCNN Android package compiling consumers with `-fno-exceptions` while the JNI bridge used `try`/`catch`.
+- Reworked JNI model loading and tile processing to use NCNN status codes, JNI exception checks, checked `malloc` allocations and explicit cleanup; removed C++ exception handlers and exception-dependent temporary vectors/strings.
+- Made `-fno-exceptions` and `-fno-rtti` explicit for the JNI bridge target so future native builds use the intended NCNN-compatible compiler mode.
+- Advanced Android `versionCode` from 10 to 11 and `versionName` from 0.1.9 to 0.1.10.
+- No UI, model download source, inference graph, or model weights were changed.
+
 ## 0.1.9 — 2026-12-01
 
 - Bumped Android `versionCode` from 9 to 10 and `versionName` from 0.1.8 to 0.1.9.

@@ -1,4 +1,4 @@
-# Model integration notes — ClarityLab 0.1.9
+# Model integration notes — ClarityLab 0.1.10
 
 ## Model currently wired into the app
 

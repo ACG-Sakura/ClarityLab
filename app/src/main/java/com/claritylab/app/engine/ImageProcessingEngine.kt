@@ -55,7 +55,7 @@ private class NativeBackendException(message: String) : Exception(message)
 class NcnnImageProcessingEngine(private val context: Context) : ImageProcessingEngine {
     override suspend fun process(request: ImageProcessingRequest): EngineResult {
         if (request.category != ImageCategory.ANIME) {
-            return EngineResult.Unavailable("v0.1.9 首先接入二次元模型。请将图片类型设为“二次元 / 动漫”。")
+            return EngineResult.Unavailable("v0.1.10 首先接入二次元模型。请将图片类型设为“二次元 / 动漫”。")
         }
         if (request.modelIds != listOf(ANIME_MODEL_ID)) {
             return EngineResult.Unavailable("当前已接入 Real-ESRGAN Anime。其他模型仍在适配中，请只选择该模型。")

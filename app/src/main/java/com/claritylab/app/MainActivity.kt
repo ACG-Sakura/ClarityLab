@@ -490,7 +490,7 @@ private fun ClarityLabApp() {
                     actions = {
                         AssistChip(
                             onClick = {
-                                dialogMessage = "ClarityLab 在本机完成图片处理，不上传图片。v0.1.9 修复 Real-ESRGAN Anime 模型资源打包；其他模型仍在适配。"
+                                dialogMessage = "ClarityLab 在本机完成图片处理，不上传图片。v0.1.10 修复 Real-ESRGAN Anime 模型资源打包；其他模型仍在适配。"
                             },
                             label = { Text("纯本地") },
                             leadingIcon = {
