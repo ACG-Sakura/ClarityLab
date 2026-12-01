@@ -103,10 +103,30 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # Android API 37 is currently published by SDK Manager as
+          # platforms;android-37.0 (not platforms;android-37).
+          if [[ "$COMPILE_SDK" == "37" ]]; then
+            platform_package='platforms;android-37.0'
+          else
+            platform_package="platforms;android-${COMPILE_SDK}"
+          fi
+          echo "Installing Android platform package: $platform_package"
           sdkmanager --install \
             'platform-tools' \
-            "platforms;android-${COMPILE_SDK}" \
+            "$platform_package" \
             'build-tools;36.0.0'
+
+          # AGP resolves compileSdk 37 using the android-37 folder name,
+          # while the published API 37.0 SDK package is installed under
+          # android-37.0. Create a compatibility link for AGP's lookup.
+          if [[ "$COMPILE_SDK" == "37" ]]; then
+            sdk_platform_root="$ANDROID_HOME/platforms"
+            test -d "$sdk_platform_root/android-37.0"
+            if [[ ! -e "$sdk_platform_root/android-37" && ! -L "$sdk_platform_root/android-37" ]]; then
+              ln -s 'android-37.0' "$sdk_platform_root/android-37"
+            fi
+            test -d "$sdk_platform_root/android-37"
+          fi
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
