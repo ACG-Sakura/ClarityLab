@@ -152,22 +152,42 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          MODEL_URL='https://github.com/xinntao/Real-ESRGAN-ncnn-vulkan/releases/download/v0.2.0/realesrgan-ncnn-vulkan-v0.2.0-ubuntu.zip'
-          MODEL_ARCHIVE="$RUNNER_TEMP/realesrgan-ncnn-vulkan-v0.2.0-ubuntu.zip"
+          # Use the full portable bundle from the Real-ESRGAN project release.
+          # The similarly named ncnn-vulkan v0.2.0 repo asset is only a small CLI
+          # executable archive and does not contain the .param/.bin model weights.
+          MODEL_URL='https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesrgan-ncnn-vulkan-20220424-ubuntu.zip'
+          MODEL_ARCHIVE="$RUNNER_TEMP/realesrgan-ncnn-vulkan-20220424-ubuntu.zip"
           MODEL_ROOT="$RUNNER_TEMP/realesrgan-models"
           curl --fail --location --retry 3 --retry-delay 2 "$MODEL_URL" --output "$MODEL_ARCHIVE"
+
+          # The official full Ubuntu bundle is about 47 MB. This guard prevents
+          # accidentally accepting the ~3.5 MB executable-only archive again.
+          archive_bytes="$(stat -c '%s' "$MODEL_ARCHIVE")"
+          if [[ "$archive_bytes" -lt 30000000 ]]; then
+            echo "Downloaded archive is unexpectedly small (${archive_bytes} bytes); expected the full portable bundle with model weights."
+            exit 1
+          fi
           unzip -t "$MODEL_ARCHIVE"
+          echo "Model bundle SHA-256: $(sha256sum "$MODEL_ARCHIVE" | cut -d ' ' -f 1)"
+
           mkdir -p "$MODEL_ROOT" app/src/main/assets/models/realesrgan_anime
           unzip -q "$MODEL_ARCHIVE" -d "$MODEL_ROOT"
           PARAM_FILE="$(find "$MODEL_ROOT" -type f -name 'realesrgan-x4plus-anime.param' -print -quit)"
           BIN_FILE="$(find "$MODEL_ROOT" -type f -name 'realesrgan-x4plus-anime.bin' -print -quit)"
-          test -n "$PARAM_FILE" && test -s "$PARAM_FILE"
-          test -n "$BIN_FILE" && test -s "$BIN_FILE"
+          if [[ -z "$PARAM_FILE" || ! -s "$PARAM_FILE" || -z "$BIN_FILE" || ! -s "$BIN_FILE" ]]; then
+            echo 'The full upstream archive was downloaded, but the expected Anime NCNN model pair was not found.'
+            echo 'Archive entries containing model files:'
+            find "$MODEL_ROOT" -type f \( -name '*.param' -o -name '*.bin' \) -printf '%P (%s bytes)\n' | sort || true
+            exit 1
+          fi
+
           cp "$PARAM_FILE" app/src/main/assets/models/realesrgan_anime/model.param
           cp "$BIN_FILE" app/src/main/assets/models/realesrgan_anime/model.bin
           test -s app/src/main/assets/models/realesrgan_anime/model.param
           test -s app/src/main/assets/models/realesrgan_anime/model.bin
-          echo "Anime model assets staged: $(du -h app/src/main/assets/models/realesrgan_anime/model.* | tr '\n' ' ')"
+          echo 'Anime model files staged:'
+          ls -lh app/src/main/assets/models/realesrgan_anime/model.*
+          sha256sum app/src/main/assets/models/realesrgan_anime/model.*
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
