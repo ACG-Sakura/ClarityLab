@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.1.9 — 2026-12-01
+
+- Bumped Android `versionCode` from 9 to 10 and `versionName` from 0.1.8 to 0.1.9.
+- Fixed the GitHub Actions model source: the former `xinntao/Real-ESRGAN-ncnn-vulkan` v0.2.0 Ubuntu asset was only a small CLI executable archive, not the model-weight archive required by the app.
+- Switched model extraction to the full portable Ubuntu archive from the official `xinntao/Real-ESRGAN` v0.2.5.0 release.
+- Added archive-size and ZIP-integrity guards, explicit checks for both Anime `.param` and `.bin` assets, archive-content diagnostics, and SHA-256 logging.
+- No UI or inference algorithm changes in this patch; the build now has a correct upstream model-asset source, pending GitHub Runner confirmation.
+
+## 0.1.8 — 2026-12-01
+
+- Bumped Android `versionCode` from 8 to 9 and `versionName` from 0.1.7 to 0.1.8.
+- Added a native JNI bridge to NCNN and a CMake shared library for `arm64-v8a`.
+- Added the first real model adapter: Real-ESRGAN x4plus-anime, loaded from packaged `.param` and `.bin` assets.
+- Added Vulkan-first execution with a handled-error CPU retry path.
+- Connected the overlap-aware tile planner to actual image-region decode, model inference, core cropping and output bitmap assembly.
+- Added per-tile progress callbacks, one tile in flight and a coroutine yield between completed tiles.
+- Added an output-memory guard, native session cleanup and clearer errors for missing model assets.
+- Added 2× output as a filtered resize of the model's native x4 result; 4× uses the model output directly.
+- Added MediaStore save to `Pictures/ClarityLab`; cached output is deleted only after a successful save.
+- Updated GitHub Actions to install the pinned NDK/CMake versions, download NCNN with SHA-256 verification, obtain the upstream model bundle and build a Debug-only APK.
+- Other catalog models remain marked as in development. RealESRGAN Anime does not accept a separate denoise preset.
+- This integration is not yet validated on the target phone; GitHub build success and on-device Vulkan inference are separate acceptance steps.
+
 ## 0.1.7 — 2026-12-01
 
 - Bumped Android `versionCode` from 7 to 8 and `versionName` from 0.1.6 to 0.1.7.
@@ -8,11 +31,10 @@
 - Added a blurred, crop-to-fill preview backdrop while preserving the original image fully fitted in the foreground.
 - Added a dedicated full-screen preview with pinch zoom, pan and double-tap zoom/reset.
 - Replaced the percentage denoise slider with four named presets: Off, Light, Standard and Strong.
-- Removed the Advanced Settings sheet and all redundant confirmation buttons. Category changes apply immediately; model and output selections update immediately.
+- Removed the Advanced Settings sheet and redundant confirmation buttons. Category changes apply immediately; model and output selections update immediately.
 - Replaced the max-three-model toast with disabled unchecked model cards and a live selected-count label.
-- Added a thermal/memory-aware tile policy with 256/192/128 px core tile sizes, one concurrent tile and a yield-between-tiles contract for the native inference loop.
+- Added a thermal/memory-aware tile policy with 256/192/128 px core tile sizes, one concurrent tile and a yield-between-tiles contract.
 - Kept the app fully local, the launcher label `ClarityLab`, and `applicationId` unchanged.
-- Clearly documented that NCNN/Vulkan inference, in-image progress/cancellation and saving processed output are still not implemented.
 
 ## 0.1.6 — 2026-12-01
 
@@ -20,34 +42,35 @@
 - Fixed GitHub Actions SDK setup for API 37: SDK Manager publishes the platform package as `platforms;android-37.0`, not `platforms;android-37`.
 - Added a CI compatibility link from `platforms/android-37` to the installed `android-37.0` directory so AGP's `compileSdk = 37` lookup can resolve the platform.
 - Added explicit checks that the API 37 platform is installed and the AGP lookup path exists before Gradle starts.
-- Kept the v0.1.5 compact home screen, bottom-sheet settings, app label and Debug-only development build behavior unchanged.
 
 ## 0.1.5 — 2026-12-01
 
 - Bumped Android `versionCode` from 5 to 6 and `versionName` from 0.1.4 to 0.1.5.
 - Changed the visible application name and launcher label to `ClarityLab`; removed the home-screen subtitle.
 - Replaced the long vertically stacked settings form with a compact home workspace.
-- Moved manual image type selection, multi-model selection, output scale/denoise settings and advanced information into Material 3 modal bottom sheets.
+- Moved manual image type selection, multi-model selection and output settings into Material 3 modal bottom sheets.
 - Limited model selection to three and changed the initial state to one recommended model.
 - Added source image resolution, MIME type and estimated output resolution to the image preview area.
-- Added dedicated processing and result page scaffolding while preserving explicit messaging that inference and save-to-gallery are not yet integrated.
-- Removed the obsolete 0.1.1 status text and manual cache-clear control from the main screen.
+- Added dedicated processing and result page scaffolding.
 - Kept `applicationId` unchanged to preserve app identity across upgrades.
-- Simplified GitHub Actions to build unit tests and a Debug APK only; Release APK generation is deferred until release preparation.
 
 ## 0.1.4 — 2026-11-30
+
 - Bumped Android `versionCode` to 5 and `versionName` to 0.1.4.
 - Updated `compileSdk` to API 37 to satisfy Compose 1.12.1 AAR metadata requirements.
 - Kept `targetSdk` at API 36.
 
 ## 0.1.3 — 2026-11-30
+
 - Bumped Android `versionCode` to 4 and `versionName` to 0.1.3.
 - Fixed GitHub Actions SDK setup by removing the redundant `yes | sdkmanager --licenses` pipeline.
 
 ## 0.1.2 — 2026-11-30
+
 - Bumped application `versionCode` to 3 and `versionName` to 0.1.2.
 - Updated Android GitHub Actions SDK setup.
 
 ## 0.1.1 — 2026-11-30
+
 - Added the initial Android application shell, model catalog and tile-planning foundation.
 - Added GitHub Actions build workflow and upstream/third-party notices.

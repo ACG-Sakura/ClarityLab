@@ -1,6 +1,7 @@
 package com.claritylab.app.data
 
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class ModelCatalogTest {
@@ -23,5 +24,14 @@ class ModelCatalogTest {
         assertTrue(ModelCatalog.all.any {
             it.id == "gfpgan" && it.isRecommendedFor(ImageCategory.PORTRAIT)
         })
+    }
+
+    @Test
+    fun onlyTheIntegratedAnimeAdapterIsAvailableInThisMilestone() {
+        val available = ModelCatalog.all.filter { it.availableInApp }
+        assertEquals(1, available.size)
+        assertEquals("realesrgan_anime", available.single().id)
+        assertTrue(!available.single().supportsDenoiseControl)
+        assertTrue(available.single().isRecommendedFor(ImageCategory.ANIME))
     }
 }

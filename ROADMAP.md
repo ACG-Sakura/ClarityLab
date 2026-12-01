@@ -1,43 +1,49 @@
 # Development roadmap
 
-## 0.1.7 — Batch workflow, preview polish and resource-policy foundation
+## 0.1.9 — Fix official Anime model asset source
 
-- [x] Multi-select up to 20 images with thumbnails, add-more, per-image remove and clear-all.
-- [x] Sequential batch task list with per-image states and aggregate progress.
-- [x] Pause/resume at image boundaries and stop remaining tasks.
-- [x] Blurred preview fill behind the uncropped foreground image.
-- [x] Full-screen preview with pinch zoom, pan and double-tap zoom/reset.
-- [x] Denoise presets (Off / Light / Standard / Strong).
-- [x] Remove Advanced Settings UI, confirmation buttons and max-model toast.
-- [x] Add Android thermal/memory-informed tile-size policy and serial tile scheduling contract.
-- [ ] Verify on the OnePlus Ace 5 Pro: multi-select, large thumbnail batch, blur smoothness, zoom gestures and orientation changes.
-- [ ] Verify GitHub Actions tests and Debug APK build for v0.1.7.
+- [x] Replace the CLI-only v0.2.0 archive URL with the full official Real-ESRGAN v0.2.5.0 Ubuntu portable bundle.
+- [x] Add early archive-size, ZIP-integrity and model-file presence checks.
+- [ ] Verify the corrected native Debug APK build in GitHub Actions.
+- [ ] Test actual Vulkan inference on the OnePlus Ace 5 Pro / Adreno GPU.
 
-## 0.2.0 — NCNN inference foundation
+## 0.1.8 — First native Real-ESRGAN Anime integration
 
-- Integrate a pinned NCNN Android arm64 runtime and JNI model-loading API.
-- Add Vulkan capability checks and CPU fallback; verify real inference rather than relying only on device capability flags.
-- Implement cancellable/progress-aware inference, deterministic native-resource disposal and one-tile-at-a-time dispatch.
-- Recheck thermal/memory pressure between tiles; reduce tile size or insert longer yields under pressure.
-- Audit model file, source code and native dependency licenses independently.
+- [x] Add NCNN Android Vulkan prebuilt integration for `arm64-v8a`.
+- [x] Add JNI session lifecycle, model loading and tile inference entry points.
+- [x] Wire the Real-ESRGAN x4plus-anime model adapter with explicit `data` / `output` blob names.
+- [x] Try Vulkan first and retry the image on CPU after handled native backend errors.
+- [x] Connect overlapped tile planning to region decode, inference, core crop and output assembly.
+- [x] Add per-tile progress callbacks and serial tile scheduling with a yield between tiles.
+- [x] Add output-memory checks, native resource cleanup and MediaStore save.
+- [ ] Verify the new native Debug APK builds in GitHub Actions.
+- [ ] Test actual Vulkan inference on the OnePlus Ace 5 Pro / Adreno GPU.
+- [ ] Compare CPU and Vulkan output, speed, memory, temperature and UI responsiveness.
+- [ ] Test large images, transparency, EXIF orientation, failed save and app termination.
 
-## 0.3.0 — First real AI processing pipeline
+## 0.2.0 — Stabilize the first real model
 
-- Integrate one real model and its permitted model assets.
-- Decode large source images in regions rather than retaining the full source and output in memory.
-- Feed overlapped tile inputs to the model, crop each model output to the tile's non-overlapping core, and write output incrementally.
-- Add OOM protection, cancellation and cleanup on failure.
-- Add real per-image and per-tile progress to the batch queue.
+- Improve streaming output assembly to reduce final-bitmap memory pressure.
+- Add more precise native error codes and a visible CPU/Vulkan mode indicator.
+- Improve cancellation at safe tile boundaries and ensure pause/cancel UI text matches behavior.
+- Calibrate default tile size on the Ace 5 Pro; thermal/memory policy is currently sampled per image.
+- Verify color handling, EXIF orientation, alpha and edge seams across representative images.
 
-## 0.4.0 — Model variety and result comparison
+## 0.3.0 — Add another image category/model
 
-- Add an anime model, a general photo model and portrait restoration only after device testing.
-- Run selected models sequentially and present switchable comparison results.
-- Add a zoomable original/result comparison surface.
+- Evaluate Real-CUGAN or Waifu2x for anime image noise-removal controls.
+- Only enable a model after its input/output normalization, tensor names, scales, denoise mapping, memory needs and license are verified.
+- Add per-model capability metadata so unsupported controls are disabled or explained.
 
-## 0.5.0 — Complete local workflow
+## 0.4.0 — General photos and portraits
 
-- Save final results to Android MediaStore.
-- Clean temporary output only after successful save or explicit discard.
-- Add robust background-work lifecycle handling and true pause/cancel integration.
-- Prepare a stable signed release build and GitHub Releases workflow.
+- Add a general photo model, then evaluate portrait restoration separately.
+- Compare model results sequentially and add before/after zoom comparison.
+- Avoid loading multiple models at once.
+
+## 0.5.0 — Production-quality local workflow
+
+- Add streaming/chunked output encoding and more robust recovery from process death.
+- Improve pause/resume for long images without interrupting an active native tile.
+- Add model package management with checksums and license notices.
+- Configure a stable private signing key and signed release build only when ready for distribution.

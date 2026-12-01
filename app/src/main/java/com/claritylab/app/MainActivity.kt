@@ -3,13 +3,16 @@ package com.claritylab.app
 import android.app.ActivityManager
 import android.content.ContentResolver
 import android.content.Context
+import android.content.ContentValues
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.PowerManager
 import android.provider.OpenableColumns
+import android.provider.MediaStore
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -113,6 +116,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
+import java.io.File
+import java.io.FileInputStream
+import java.util.UUID
 
 private const val MAX_BATCH_IMAGES = 20
 
@@ -167,7 +173,9 @@ private data class BatchTask(
     val image: PickedImage,
     val status: BatchStatus = BatchStatus.QUEUED,
     val message: String? = null,
-    val outputUris: List<Uri> = emptyList()
+    val progress: Float = 0f,
+    val outputUris: List<Uri> = emptyList(),
+    val savedUris: List<Uri> = emptyList()
 )
 
 @Composable
@@ -217,6 +225,8 @@ private fun ClarityLabApp() {
     }
     var batchPolicy by remember { mutableStateOf(TileExecutionPolicy.default()) }
     var batchSummary by remember { mutableStateOf("") }
+    var savingOutputs by remember { mutableStateOf(false) }
+    var saveOutputsMessage by remember { mutableStateOf<String?>(null) }
 
     fun loadCurrentPreview(uri: Uri?) {
         currentUri = uri
@@ -315,6 +325,8 @@ private fun ClarityLabApp() {
         resumeSignal = CompletableDeferred<Unit>().also { it.complete(Unit) }
         batchPolicy = DeviceResourcePolicy.current(context)
         batchSummary = "正在准备批量任务。"
+        saveOutputsMessage = null
+        savingOutputs = false
         page = AppPage.PROCESSING
 
         val modelIds = selectedModels.toList()
@@ -337,8 +349,8 @@ private fun ClarityLabApp() {
                 if (cancelAfterCurrent) continue
 
                 val task = batchTasks[index]
-                // Recheck system thermal/memory pressure between images. The native tile loop
-                // will also recheck after each tile once NCNN/Vulkan inference is integrated.
+                // Recheck system thermal/memory pressure between images; the native engine
+                // dispatches only one tile at a time and yields after each completed tile.
                 val livePolicy = DeviceResourcePolicy.current(context)
                 batchPolicy = livePolicy
                 updateTask(index, task.copy(status = BatchStatus.PROCESSING, message = "正在处理当前图片。"))
@@ -354,7 +366,13 @@ private fun ClarityLabApp() {
                                 tileSize = livePolicy.tileCoreSize,
                                 tileOverlap = livePolicy.tileOverlap,
                                 maxConcurrentTiles = livePolicy.maxConcurrentTiles,
-                                yieldBetweenTiles = livePolicy.yieldBetweenTiles
+                                yieldBetweenTiles = livePolicy.yieldBetweenTiles,
+                                onProgress = { fraction ->
+                                    scope.launch(Dispatchers.Main.immediate) {
+                                        val latest = batchTasks.getOrNull(index) ?: return@launch
+                                        updateTask(index, latest.copy(progress = fraction.coerceIn(0f, 1f), message = "当前图片处理 ${(fraction * 100).toInt()}%"))
+                                    }
+                                }
                             )
                         )
                     }
@@ -366,14 +384,19 @@ private fun ClarityLabApp() {
                 when (result) {
                     is EngineResult.Success -> updateTask(
                         index,
-                        task.copy(status = BatchStatus.COMPLETED, message = "处理完成。", outputUris = result.outputUris)
+                        task.copy(
+                            status = BatchStatus.COMPLETED,
+                            progress = 1f,
+                            message = result.warning?.let { "处理完成。$it" } ?: "处理完成。",
+                            outputUris = result.outputUris
+                        )
                     )
                     is EngineResult.Failure -> updateTask(
                         index,
-                        task.copy(status = BatchStatus.FAILED, message = result.reason)
+                        task.copy(status = BatchStatus.FAILED, progress = 0f, message = result.reason)
                     )
                     is EngineResult.Unavailable -> {
-                        updateTask(index, task.copy(status = BatchStatus.BLOCKED, message = result.reason))
+                        updateTask(index, task.copy(status = BatchStatus.BLOCKED, progress = 0f, message = result.reason))
                         for (pending in index + 1 until batchTasks.size) {
                             val stopStatus = if (cancelAfterCurrent) BatchStatus.CANCELLED else BatchStatus.BLOCKED
                             val stopMessage = if (cancelAfterCurrent) "用户取消了剩余任务。" else "推理环境不可用，未启动此图片。"
@@ -385,12 +408,64 @@ private fun ClarityLabApp() {
                 }
             }
             batchSummary = when {
-                blocked -> "当前设备尚未具备可用的 AI 推理模块，本批次已安全停止。"
+                blocked -> "推理环境不可用或模型不匹配，剩余图片已安全停止。"
                 cancelAfterCurrent -> "已停止后续图片任务。"
                 else -> "批量任务已执行完毕。"
             }
             page = AppPage.RESULT
             batchJob = null
+        }
+    }
+
+    fun saveCompletedOutputs() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            saveOutputsMessage = "保存到系统相册需要 Android 10 或更高版本。"
+            return
+        }
+        if (savingOutputs) return
+        val pendingCount = batchTasks.sumOf { it.outputUris.size }
+        if (pendingCount == 0) {
+            saveOutputsMessage = "没有待保存的处理结果。"
+            return
+        }
+        savingOutputs = true
+        saveOutputsMessage = null
+        scope.launch {
+            var savedCount = 0
+            var failedCount = 0
+            for (index in batchTasks.indices) {
+                val task = batchTasks[index]
+                if (task.outputUris.isEmpty()) continue
+                val savedForTask = mutableListOf<Uri>()
+                val failedForTask = mutableListOf<Uri>()
+                task.outputUris.forEach { outputUri ->
+                    try {
+                        val galleryUri = withContext(Dispatchers.IO) {
+                            saveCachedOutputToGallery(context, outputUri)
+                        }
+                        savedForTask += galleryUri
+                        savedCount++
+                        outputUri.path?.let { File(it).delete() }
+                    } catch (_: Exception) {
+                        failedForTask += outputUri
+                        failedCount++
+                    }
+                }
+                updateTask(
+                    index,
+                    task.copy(
+                        outputUris = failedForTask,
+                        savedUris = task.savedUris + savedForTask,
+                        message = if (failedForTask.isEmpty()) "已保存到系统相册。" else "部分保存失败，可再次尝试。"
+                    )
+                )
+            }
+            saveOutputsMessage = when {
+                savedCount > 0 && failedCount == 0 -> "已成功保存 $savedCount 张图片到 Pictures/ClarityLab。"
+                savedCount > 0 -> "成功保存 $savedCount 张，另有 $failedCount 张保存失败。"
+                else -> "保存失败，请检查存储空间后重试。"
+            }
+            savingOutputs = false
         }
     }
 
@@ -415,7 +490,7 @@ private fun ClarityLabApp() {
                     actions = {
                         AssistChip(
                             onClick = {
-                                dialogMessage = "ClarityLab 以本地处理为目标，不上传图片，也不依赖服务器。当前版本已完成批量任务界面和资源调度基础，真实 NCNN/Vulkan 推理仍在开发中。"
+                                dialogMessage = "ClarityLab 在本机完成图片处理，不上传图片。v0.1.9 修复 Real-ESRGAN Anime 模型资源打包；其他模型仍在适配。"
                             },
                             label = { Text("纯本地") },
                             leadingIcon = {
@@ -480,6 +555,9 @@ private fun ClarityLabApp() {
                 modifier = Modifier.padding(innerPadding),
                 tasks = batchTasks,
                 summary = batchSummary,
+                saving = savingOutputs,
+                saveMessage = saveOutputsMessage,
+                onSaveOutputs = ::saveCompletedOutputs,
                 onBack = { page = AppPage.HOME }
             )
             AppPage.VIEWER -> FullScreenImageViewer(
@@ -509,11 +587,11 @@ private fun ClarityLabApp() {
                     onSelect = { category ->
                         selectedCategory = category
                         val hasApplicableSelection = selectedModels.any { id ->
-                            ModelCatalog.all.find { it.id == id }?.isRecommendedFor(category) == true
+                            ModelCatalog.all.find { it.id == id }?.let { it.availableInApp && it.isRecommendedFor(category) } == true
                         }
                         if (!hasApplicableSelection) {
                             selectedModels.clear()
-                            ModelCatalog.recommendedFirst(category).firstOrNull()?.let { selectedModels.add(it.id) }
+                            ModelCatalog.recommendedFirst(category).firstOrNull { it.availableInApp }?.let { selectedModels.add(it.id) }
                         }
                         activeSheet = null
                     }
@@ -830,16 +908,16 @@ private fun ModelSettingsSheet(category: ImageCategory, selectedIds: Set<String>
         modifier = Modifier.fillMaxWidth().heightIn(max = 680.dp).verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp).padding(bottom = 24.dp)
     ) {
-        SheetHeader("选择 AI 模型", "可以多选，最多 3 个；多模型将逐个执行。")
+        SheetHeader("选择 AI 模型", "目前先接入 Real-ESRGAN Anime；其他模型正在适配。")
         ModelCatalog.recommendedFirst(category).forEach { model ->
             val selected = model.id in selectedIds
-            val enabled = selected || selectedIds.size < 3
+            val enabled = model.availableInApp && (selected || selectedIds.size < 3)
             ModelSelectionCard(model, category, selected, enabled) { onToggle(model.id) }
             Spacer(Modifier.height(9.dp))
         }
         Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = RoundedCornerShape(13.dp), modifier = Modifier.fillMaxWidth()) {
             Text(
-                "已选择 ${selectedIds.size} / 3 个模型。模型名称下方会标注适用图片类型。",
+                "已选择 ${selectedIds.size} / 3 个模型。只有标记“已接入”的模型当前可以运行。",
                 modifier = Modifier.padding(12.dp),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onPrimaryContainer
@@ -875,6 +953,18 @@ private fun ModelSelectionCard(
             Column(modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(model.name, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f, fill = false), color = MaterialTheme.colorScheme.onSurface.copy(alpha = contentAlpha))
+                    Spacer(Modifier.width(6.dp))
+                    Surface(
+                        color = if (model.availableInApp) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                        shape = CircleShape
+                    ) {
+                        Text(
+                            if (model.availableInApp) "已接入" else "开发中",
+                            color = if (model.availableInApp) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.secondary,
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                        )
+                    }
                     if (recommended) {
                         Spacer(Modifier.width(7.dp))
                         Surface(color = MaterialTheme.colorScheme.primary, shape = CircleShape) {
@@ -924,7 +1014,7 @@ private fun OutputSettingsSheet(
         }
         Spacer(Modifier.height(9.dp))
         Text(
-            "当前为统一降噪偏好档位；接入真实模型后，会按各模型支持的参数进行映射。不支持独立降噪的模型不会虚报效果。",
+            "当前首个接入的 Real-ESRGAN Anime 不支持独立降噪控制；该档位暂不影响此模型，后续会由支持降噪参数的模型读取。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.secondary
         )
@@ -942,7 +1032,8 @@ private fun BatchProcessingPage(
     onCancel: () -> Unit
 ) {
     val terminalCount = tasks.count { it.status in setOf(BatchStatus.COMPLETED, BatchStatus.FAILED, BatchStatus.BLOCKED, BatchStatus.CANCELLED) }
-    val progress = if (tasks.isEmpty()) 0f else terminalCount.toFloat() / tasks.size
+    val activeProgress = tasks.firstOrNull { it.status == BatchStatus.PROCESSING }?.progress ?: 0f
+    val progress = if (tasks.isEmpty()) 0f else (terminalCount + activeProgress) / tasks.size.toFloat()
     Column(modifier = modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("批量处理", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         Text("已结束 $terminalCount / ${tasks.size} 张 · 单张顺序执行", color = MaterialTheme.colorScheme.secondary)
@@ -971,19 +1062,42 @@ private fun BatchProcessingPage(
 }
 
 @Composable
-private fun BatchResultPage(modifier: Modifier, tasks: List<BatchTask>, summary: String, onBack: () -> Unit) {
+private fun BatchResultPage(
+    modifier: Modifier,
+    tasks: List<BatchTask>,
+    summary: String,
+    saving: Boolean,
+    saveMessage: String?,
+    onSaveOutputs: () -> Unit,
+    onBack: () -> Unit
+) {
     val completed = tasks.count { it.status == BatchStatus.COMPLETED }
     val failed = tasks.count { it.status == BatchStatus.FAILED }
     val blocked = tasks.count { it.status == BatchStatus.BLOCKED }
     val cancelled = tasks.count { it.status == BatchStatus.CANCELLED }
+    val unsavedCount = tasks.sumOf { it.outputUris.size }
+    val savedCount = tasks.sumOf { it.savedUris.size }
     Column(modifier = modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("批量任务结果", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         Text("完成 $completed · 失败 $failed · 暂不可处理 $blocked · 取消 $cancelled", color = MaterialTheme.colorScheme.secondary)
         Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = RoundedCornerShape(13.dp)) {
             Text(summary, modifier = Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onPrimaryContainer)
         }
+        if (saveMessage != null) {
+            Text(saveMessage, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
+        }
         Column(modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             tasks.forEachIndexed { index, task -> BatchTaskRow(index + 1, task) }
+        }
+        if (unsavedCount > 0) {
+            Button(onClick = onSaveOutputs, enabled = !saving, modifier = Modifier.fillMaxWidth().height(52.dp)) {
+                if (saving) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                else Text("保存已完成图片（$unsavedCount）到相册")
+            }
+        } else if (savedCount > 0) {
+            Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                Text("已保存 $savedCount 张图片到相册。", modifier = Modifier.padding(12.dp), color = MaterialTheme.colorScheme.onPrimaryContainer)
+            }
         }
         Button(onClick = onBack, modifier = Modifier.fillMaxWidth().height(52.dp)) { Text("返回首页") }
     }
@@ -1004,6 +1118,13 @@ private fun BatchTaskRow(index: Int, task: BatchTask) {
             Column(modifier = Modifier.weight(1f)) {
                 Text("图片 $index · ${task.image.info.resolution}", fontWeight = FontWeight.SemiBold)
                 Text(task.message ?: task.status.title, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (task.status == BatchStatus.PROCESSING) {
+                    Spacer(Modifier.height(4.dp))
+                    LinearProgressIndicator(progress = { task.progress }, modifier = Modifier.fillMaxWidth())
+                }
+                if (task.savedUris.isNotEmpty()) {
+                    Text("已保存 ${task.savedUris.size} 张", style = MaterialTheme.typography.labelSmall, color = Color(0xFF23834A))
+                }
             }
             Text(task.status.title, style = MaterialTheme.typography.labelSmall, color = when (task.status) {
                 BatchStatus.COMPLETED -> Color(0xFF23834A)
@@ -1011,6 +1132,39 @@ private fun BatchTaskRow(index: Int, task: BatchTask) {
                 else -> MaterialTheme.colorScheme.primary
             })
         }
+    }
+}
+
+
+@androidx.annotation.RequiresApi(Build.VERSION_CODES.Q)
+private fun saveCachedOutputToGallery(context: Context, sourceUri: Uri): Uri {
+    val sourcePath = sourceUri.path ?: throw IllegalArgumentException("临时输出文件路径无效。")
+    val sourceFile = File(sourcePath)
+    if (!sourceFile.isFile || sourceFile.length() == 0L) {
+        throw IllegalStateException("临时输出文件不存在或为空。")
+    }
+
+    val values = ContentValues().apply {
+        put(MediaStore.Images.Media.DISPLAY_NAME, "ClarityLab_${UUID.randomUUID()}.png")
+        put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+        put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/ClarityLab")
+        put(MediaStore.Images.Media.IS_PENDING, 1)
+    }
+    val destination = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+        ?: throw IllegalStateException("系统相册未能创建图片条目。")
+    try {
+        FileInputStream(sourceFile).use { input ->
+            context.contentResolver.openOutputStream(destination, "w")?.use { output ->
+                input.copyTo(output)
+                output.flush()
+            } ?: throw IllegalStateException("无法写入系统相册。")
+        }
+        val completed = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
+        context.contentResolver.update(destination, completed, null, null)
+        return destination
+    } catch (error: Exception) {
+        context.contentResolver.delete(destination, null, null)
+        throw error
     }
 }
 

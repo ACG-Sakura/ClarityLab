@@ -1,27 +1,41 @@
-# Model integration notes
+# Model integration notes — ClarityLab 0.1.9
 
-## Current UI and workflow contract (v0.1.7)
+## Model currently wired into the app
 
-- Users may select up to 20 source images in one batch.
-- The app processes one image at a time; it does not decode all full-size source images into memory at once.
-- Up to three model choices are carried into each image request and will run sequentially after a real engine exists.
-- Denoise intent is represented by four app-level presets: Off (0.0), Light (0.25), Standard (0.5) and Strong (1.0). A model adapter must map these preferences to that model's actual accepted values. Models without an independent denoise control must clearly report that the preference is unsupported.
-- Tile policy currently selects a 256 px core under normal conditions, 192 px under moderate thermal pressure, and 128 px under severe thermal pressure or low memory. Context overlap remains 16 px.
-- Only one tile may be in flight, with a yield requested between tiles. This is a contract for the future native inference loop; it is not proof that a GPU scheduler is already running.
-- Pause is currently defined at image boundaries. True pause/cancel inside one image requires a cancellable native engine and progress callbacks.
+- UI model ID: `realesrgan_anime`
+- Upstream model family: Real-ESRGAN x4plus-anime (`realesrgan-x4plus-anime` in the upstream NCNN bundle)
+- Model files are copied by the build workflow into APK assets at `models/realesrgan_anime/model.param` and `model.bin`.
+- The Android app copies those assets into private `filesDir/models/realesrgan_anime` on first use. These persistent model files are not part of temporary cache cleanup.
+- This model produces x4 output. The app uses that output for 4×; 2× is produced by filtered downsampling of the x4 tile output.
+- The model has no independent user-facing denoise strength parameter. Off/Light/Standard/Strong remain UI-level preferences for future models; the current adapter reports that they are not independently applied.
 
-## Required native execution design
+## Native execution path
 
-1. Pin the exact NCNN commit and build only the required Android arm64 components.
-2. Load one selected model at a time and release it before switching models.
-3. Decode source regions in bounded memory; do not decode a high-resolution source bitmap and all model outputs simultaneously.
-4. Use `TilePlanner` core regions with context overlap. Crop model output by the scaled overlap and write only the non-overlapping core into the destination.
-5. Dispatch one tile at a time on a background dispatcher. Never run JNI/Vulkan inference on the Android main thread.
-6. Recheck Android thermal status and memory pressure between tiles. Reduce tile size or add a longer yield under pressure.
-7. Release Vulkan/NCNN objects deterministically on success, error or cancellation.
-8. Record per-tile/per-image progress and make cancellation safe at tile boundaries.
-9. Save results through MediaStore only after successful output generation; do not retain task history.
+1. `NcnnImageProcessingEngine` verifies category, selected model and output parameters.
+2. It ensures the packaged `.param` and `.bin` assets exist in app-private storage.
+3. JNI initializes NCNN and checks Vulkan device availability. Vulkan is preferred; a handled Vulkan backend error retries the current image in CPU mode.
+4. The source is opened using `BitmapRegionDecoder`. The app calculates an output-size memory estimate before allocating the final bitmap.
+5. `TilePlanner` creates cores up to the selected tile size and adds a 16 px input context overlap. A tile is decoded, converted to RGB bytes and submitted to native NCNN.
+6. Native code expects input blob `data`, output blob `output`, and exactly 4× output dimensions. An unexpected tensor shape is rejected.
+7. The Kotlin adapter crops scaled overlap from the model output and writes only the core region into the destination. It processes one tile at a time and yields after each tile.
+8. The image is encoded as a temporary PNG. Native session, decoder and bitmap resources are released in `finally` blocks.
+9. The batch manager proceeds to the next image only after the current image has completed. Pause/cancel takes effect at image boundaries.
+10. A successful save copies the temporary PNG into Android MediaStore under `Pictures/ClarityLab`; only then is the temporary file deleted.
 
-## Important caveat
+## Current limitations
 
-Reducing tile size can reduce peak working memory and the duration of individual submissions, but it does not guarantee a stutter-free display. Vulkan driver behavior, model graph, image resolution, device thermal state and Android scheduling all affect responsiveness. This must be measured on the OnePlus Ace 5 Pro after the actual model is integrated.
+- Only the anime category and this one model are enabled. Real-CUGAN, Waifu2x, general Real-ESRGAN, GFPGAN and CodeFormer remain disabled until their adapters and model files are integrated.
+- Only `arm64-v8a` is packaged in this development build.
+- Tile size is selected once before each image from Android thermal/memory signals. The native operation is serial; live per-tile thermal re-planning is not yet implemented.
+- A native inference call cannot be interrupted safely mid-tile. Cancellation and pause are handled at completed tile/image boundaries as appropriate.
+- Vulkan CPU fallback handles ordinary native initialization/inference errors but cannot guarantee recovery from process death or a driver/system reset.
+- The whole final output bitmap is currently held in memory. An estimated heap-budget guard rejects oversized outputs; streaming output assembly is a future improvement.
+- EXIF orientation behavior and wide-gamut color handling still require device tests.
+
+## Integration references
+
+- NCNN Android Vulkan release `20260526` (arm64-v8a prebuilt package).
+- Real-ESRGAN release `v0.2.5.0`, full Ubuntu portable archive (contains the upstream ncnn anime model files).
+- Official NCNN model blob names are `data` and `output` in the selected Real-ESRGAN adapter; keep these names and the 4× model shape pinned together.
+
+Before enabling another model, record its exact release/tag, model architecture, blob names, input/output normalization, scaling, denoise support, asset hashes and license terms. Do not reuse the anime model's preprocessing assumptions without verifying the model.

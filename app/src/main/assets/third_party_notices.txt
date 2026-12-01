@@ -1,0 +1,17 @@
+ClarityLab v0.1.9 — Third-party notices
+
+NCNN
+Project: https://github.com/Tencent/ncnn
+Package: 20260526 Android Vulkan (arm64-v8a).
+License: BSD 3-Clause, with separate third-party notices/terms. Full bundled notice: assets/licenses/NCNN_LICENSE.txt
+
+Real-ESRGAN ncnn Vulkan
+Project: https://github.com/xinntao/Real-ESRGAN-ncnn-vulkan
+Model bundle: official Real-ESRGAN release v0.2.5.0 full Ubuntu portable archive; model: realesrgan-x4plus-anime.
+Upstream project license: MIT. Full bundled notice: assets/licenses/REALESRGAN_NCNN_VULKAN_LICENSE.txt
+
+Real-ESRGAN model
+Project: https://github.com/xinntao/Real-ESRGAN
+Upstream project/model license: BSD 3-Clause. Full bundled notice: assets/licenses/REALESRGAN_MODEL_LICENSE.txt
+
+Other model families shown by ClarityLab are not included in this build. Refer to THIRD_PARTY_NOTICES.md in the source package for the project notice summary and model-integration limitations.

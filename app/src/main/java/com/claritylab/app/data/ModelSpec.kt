@@ -6,7 +6,9 @@ data class ModelSpec(
     val tags: List<String>,
     val description: String,
     val categories: Set<ImageCategory>,
-    val role: String
+    val role: String,
+    val availableInApp: Boolean = false,
+    val supportsDenoiseControl: Boolean = false
 ) {
     fun isRecommendedFor(category: ImageCategory): Boolean = category in categories
 }
@@ -27,7 +29,9 @@ object ModelCatalog {
             tags = listOf("二次元", "动漫"),
             description = "针对动漫风格训练的放大模型，适合插画和动漫截图。",
             categories = setOf(ImageCategory.ANIME),
-            role = "动漫超分"
+            role = "动漫超分",
+            availableInApp = true,
+            supportsDenoiseControl = false
         ),
         ModelSpec(
             id = "realcugan",
@@ -64,5 +68,5 @@ object ModelCatalog {
     )
 
     fun recommendedFirst(category: ImageCategory): List<ModelSpec> =
-        all.sortedByDescending { it.isRecommendedFor(category) }
+        all.sortedWith(compareByDescending<ModelSpec> { it.isRecommendedFor(category) }.thenByDescending { it.availableInApp })
 }

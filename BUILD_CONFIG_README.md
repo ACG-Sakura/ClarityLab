@@ -1,26 +1,36 @@
-# ClarityLab v0.1.7 build configuration
+# ClarityLab v0.1.9 build configuration
 
 The fixed workflow path inside GitHub remains:
 
 `.github/workflows/ClarityLab_Import_Bootstrap_Workflow.yml`
 
-The downloadable standalone workflow is versioned as `ClarityLab_0.1.7_Import_Bootstrap_Workflow.yml`. Copy it into GitHub using the fixed repository filename shown above.
+The downloadable standalone workflow is versioned as `ClarityLab_0.1.9_Import_Bootstrap_Workflow.yml`. Copy it into GitHub using the fixed repository filename shown above.
 
-## What the workflow does
+## What this workflow does
 
-1. Triggers when a versioned `ClarityLab_<version>_GitHub_Import.zip` is committed at the repository root, or can be run manually from Actions.
-2. Validates the archive and checks its filename version against `app/build.gradle.kts` `versionName`.
-3. Extracts the Android project into the repository root while preserving the importer workflow and uploaded ZIP.
-4. Installs the Android SDK platform. For `compileSdk = 37`, it installs `platforms;android-37.0` and creates the `android-37` compatibility path required by the existing AGP lookup.
-5. Runs `:app:testDebugUnitTest` and `:app:assembleDebug`.
-6. Uploads a single versioned Debug APK artifact. It does not build an unsigned Release APK in the development stage.
+1. Detects `ClarityLab_<version>_GitHub_Import.zip` in the repository root and validates that its version matches `app/build.gradle.kts`.
+2. Extracts source to the repository root, preserving the importer workflow and the uploaded ZIP.
+3. Installs Android API 37.0, NDK `29.0.14206865` and CMake `3.31.6`.
+4. Downloads NCNN release `20260526` Android Vulkan package and verifies its published SHA-256.
+5. Finds the arm64-v8a NCNN CMake package directory dynamically.
+6. Downloads the full portable Ubuntu bundle from the official `xinntao/Real-ESRGAN` release `v0.2.5.0`. This is intentionally different from the small CLI-only archive in `xinntao/Real-ESRGAN-ncnn-vulkan` release `v0.2.0` that caused the previous failure.
+7. Checks ZIP integrity and a minimum archive-size guard, then verifies that both `realesrgan-x4plus-anime.param` and `realesrgan-x4plus-anime.bin` exist and are non-empty before staging them into app assets. If they are missing, the log prints the `.param`/`.bin` entries found instead of failing later with an empty `cp` path.
+8. Runs unit tests and builds one `arm64-v8a` Debug APK. It does not generate an unsigned Release APK.
+9. Uploads `ClarityLab-0.1.9_Debug.apk` as artifact `ClarityLab-0.1.9-Debug-APK`.
 
 ## Upload procedure
 
-- Replace `.github/workflows/ClarityLab_Import_Bootstrap_Workflow.yml` with the versioned workflow file from this package, keeping the fixed path/name inside GitHub.
-- Upload `ClarityLab_0.1.7_GitHub_Import.zip` to the repository root and commit it.
-- Do not upload the BuildConfig ZIP itself as a source ZIP. Do not upload the regular Source ZIP to trigger the importer.
+- Replace `.github/workflows/ClarityLab_Import_Bootstrap_Workflow.yml` with the versioned standalone workflow file; do not change the filename inside GitHub.
+- Commit that workflow update first.
+- Upload `ClarityLab_0.1.9_GitHub_Import.zip` to the repository root and commit it afterward.
+- Do not upload BuildConfig ZIP or the regular Source ZIP as the source-import ZIP.
 
 `android-ci.yml` and `release-build.yml` are intentionally not included. Development builds are handled by this single importer workflow; release signing will be added when the app is ready for release.
 
-The project contains `gradle-wrapper.properties`, but not the generated Gradle Wrapper JAR. GitHub Actions installs Gradle 9.5.0 through `gradle/actions/setup-gradle@v4`. For local Wrapper use, install Gradle 9.5.0 and run `bootstrap-wrapper.sh` or `bootstrap-wrapper.bat`.
+## Local build
+
+Install JDK 17, Android SDK API 37, NDK `29.0.14206865`, CMake `3.31.6`, Gradle 9.5.0 and extract the NCNN `20260526` Android Vulkan package. Obtain the Anime `.param` and `.bin` pair from the official Real-ESRGAN `v0.2.5.0` full Ubuntu portable bundle and stage it under `app/src/main/assets/models/realesrgan_anime/` as `model.param` and `model.bin`. Then build with:
+
+`gradle -PncnnInstallRoot=<ncnn-package-root> :app:testDebugUnitTest :app:assembleDebug`
+
+The generated Gradle Wrapper JAR is not included; use installed Gradle 9.5.0 or generate the wrapper with the supplied bootstrap script.
