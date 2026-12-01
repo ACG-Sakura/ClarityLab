@@ -11,8 +11,8 @@ android {
         applicationId = "com.claritylab.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 5
-        versionName = "0.1.4"
+        versionCode = 7
+        versionName = "0.1.6"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
@@ -50,7 +50,6 @@ dependencies {
     implementation(composeBom)
 
     implementation("androidx.core:core-ktx:1.17.0")
-    // 1.12.4 includes Photo Picker fixes for newer Android URI permission behavior.
     implementation("androidx.activity:activity-compose:1.12.4")
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-tooling-preview")

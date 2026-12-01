@@ -3,7 +3,7 @@
     <!-- Intentionally no INTERNET or broad media-storage permission: the app is local-only. -->
     <application
         android:allowBackup="false"
-        android:label="清晰工坊"
+        android:label="ClarityLab"
         android:supportsRtl="true"
         android:theme="@style/Theme.ClarityLab">
         <activity

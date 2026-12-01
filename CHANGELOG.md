@@ -1,30 +1,40 @@
-# 更新日志
+# Changelog
+
+## 0.1.6 — 2026-12-01
+
+- Bumped Android `versionCode` from 6 to 7 and `versionName` from 0.1.5 to 0.1.6.
+- Fixed GitHub Actions SDK setup for API 37: SDK Manager publishes the platform package as `platforms;android-37.0`, not `platforms;android-37`.
+- Added a CI compatibility link from `platforms/android-37` to the installed `android-37.0` directory so AGP's `compileSdk = 37` lookup can resolve the platform.
+- Added explicit checks that the API 37 platform is installed and the AGP lookup path exists before Gradle starts.
+- Removed a duplicate `TextButton` import from the main activity source.
+- Kept the v0.1.5 compact home screen, bottom-sheet settings, app label and Debug-only development build behavior unchanged.
+
+## 0.1.5 — 2026-12-01
+
+- Bumped Android `versionCode` from 5 to 6 and `versionName` from 0.1.4 to 0.1.5.
+- Changed the visible application name and launcher label to `ClarityLab`; removed the home-screen subtitle.
+- Replaced the long vertically stacked settings form with a compact home workspace.
+- Moved manual image type selection, multi-model selection, output scale/denoise settings and advanced information into Material 3 modal bottom sheets.
+- Limited model selection to three and changed the initial state to one recommended model.
+- Added source image resolution, MIME type and estimated output resolution to the image preview area.
+- Added dedicated processing and result page scaffolding while preserving explicit messaging that inference and save-to-gallery are not yet integrated.
+- Removed the obsolete 0.1.1 status text and manual cache-clear control from the main screen.
+- Kept `applicationId` unchanged to preserve app identity across upgrades.
+- Simplified GitHub Actions to build unit tests and a Debug APK only; Release APK generation is deferred until release preparation.
+
+## 0.1.4 — 2026-11-30
+- Bumped Android versionCode to 5 and versionName to 0.1.4.
+- Updated compileSdk to API 37 to satisfy Compose 1.12.1 AAR metadata requirements.
+- Kept targetSdk at API 36.
+
+## 0.1.3 — 2026-11-30
+- Bumped Android versionCode to 4 and versionName to 0.1.3.
+- Fixed GitHub Actions SDK setup by removing the redundant `yes | sdkmanager --licenses` pipeline.
+
+## 0.1.2 — 2026-11-30
+- Bumped application versionCode to 3 and versionName to 0.1.2.
+- Updated Android GitHub Actions SDK setup.
 
 ## 0.1.1 — 2026-11-30
-
-- 新增 GitHub Actions Debug APK 自动构建与单元测试工作流。
-- 新增手动/标签触发的 Release 变体构建工作流（当前产物未签名）。
-- 修正并锁定 Android Gradle Plugin、Gradle、Kotlin、JDK 的兼容版本组合。
-- 新增 TilePlanner：将图片划分为不重叠的核心输出区，并为模型输入预留重叠上下文。
-- 新增分块规划和模型推荐排序测试。
-- 新增上游项目研究与第三方许可证记录。
-- 明确说明：NCNN JNI 推理、真实模型权重、分块图像读写与 MediaStore 保存尚未完成。
-
-
-## 0.1.2 - 2026-11-30
-- Bumped application versionCode to 3 and versionName to 0.1.2.
-- Updated Android GitHub Actions workflows to use the current Android SDK setup action and install only required SDK packages.
-- Kept the existing application feature scope; this is a build/configuration maintenance release.
-
-
-## 0.1.3 - 2026-11-30
-- Bumped Android versionCode to 4 and versionName to 0.1.3.
-- Fixed GitHub Actions SDK setup: removed the redundant `yes | sdkmanager --licenses` pipeline that failed with `Broken pipe` under `pipefail`.
-- Kept the development feature scope unchanged; this is a build-pipeline maintenance release.
-
-
-## 0.1.4 - 2026-11-30
-- Bumped Android versionCode to 5 and versionName to 0.1.4.
-- Updated compileSdk from API 36 to API 37 to satisfy the Compose 1.12.1 AAR metadata requirement.
-- Kept targetSdk at API 36; compileSdk and targetSdk are intentionally independent.
-- Updated the GitHub importer workflow to read compileSdk from app/build.gradle.kts and install the matching Android SDK platform automatically.
+- Added the initial Android application shell, model catalog and tile-planning foundation.
+- Added GitHub Actions build workflow and upstream/third-party notices.

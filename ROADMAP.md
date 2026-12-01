@@ -1,64 +1,49 @@
-# 开发路线与验收标准
+# Development roadmap
 
-## 0.1.0 — 项目底座
+## 0.1.6 — API 37 GitHub Actions SDK package fix
 
-- [x] Kotlin + Jetpack Compose 项目结构
-- [x] 蓝白 Material 3 主界面
-- [x] 本地相册图片选择与低分辨率预览解码
-- [x] 手动图片类型选择
-- [x] 模型用途标签与推荐排序
-- [x] 多模型勾选状态
-- [x] 放大倍率、降噪偏好控件
-- [x] 无历史数据库、无网络权限
-- [x] 临时缓存清理接口
+- [x] Correct package ID from `platforms;android-37` to `platforms;android-37.0`.
+- [x] Add an AGP-compatible `platforms/android-37` path link after installing API 37.0.
+- [x] Keep the v0.1.5 compact UI and bottom-sheet behavior unchanged.
+- [ ] Verify GitHub Actions SDK installation and Gradle build for v0.1.6.
+- [ ] Install and test the v0.1.6 Debug APK on the OnePlus Ace 5 Pro.
 
-## 0.1.1 — GitHub 构建与分块规划基础（本次）
+## 0.1.5 — Home and settings UI redesign
 
-- [x] GitHub Actions Debug APK 工作流
-- [x] Release 变体构建工作流（未签名，仅验证构建）
-- [x] 固定并核对 Gradle / AGP / Kotlin / JDK 版本组合
-- [x] 纯 Kotlin 分块坐标规划器
-- [x] 分块规划器单元测试
-- [x] 上游实现和许可证研究文档
-- [ ] GitHub Actions 实际构建通过
-- [ ] OnePlus Ace 5 Pro 真机安装测试
+- [x] Rename visible app and launcher label to ClarityLab; remove subtitle.
+- [x] Compact home screen without a long list of settings cards.
+- [x] Bottom sheets for manual image category, AI model selection, output scale/denoise and advanced information.
+- [x] Model tags and category recommendations; maximum three models; one selected by default.
+- [x] Show image dimensions and estimated output dimensions.
+- [x] Add processing/result page scaffolding and remove stale version text.
+- [x] Keep `applicationId` unchanged.
+- [ ] Verify on the OnePlus Ace 5 Pro that the home layout fits without scrolling at system font scaling and display-size defaults.
+- [ ] Verify bottom-sheet behavior, photo picker, preview and state retention on rotation/process recreation.
+- [ ] Verify GitHub Actions tests and Debug APK build for v0.1.5.
 
-## 0.2.0 — NCNN 推理底座
+## 0.2.0 — NCNN inference foundation
 
-- 接入固定版本/commit 的 NCNN Android arm64 库。
-- JNI 提供 Vulkan 能力检测、模型载入、单块推理、取消与显式释放接口。
-- CPU 推理作为兼容性后备路径。
-- 模型只在需要时加载，用完及时释放，避免多模型常驻内存。
-- 对模型权重、参数文件、许可证和来源分别登记。
+- Integrate a pinned NCNN Android arm64 runtime.
+- Add JNI model loading, one-tile inference, cancellation, and deterministic native-resource disposal.
+- Add Vulkan capability checks and CPU fallback; verify real inference rather than relying only on device capability flags.
+- Audit model file, source code and native dependency licenses independently.
 
-验收：在目标手机上能检测 Vulkan 能力；在 Vulkan 不可用或模型不兼容时能回退 CPU，并向用户展示原因。不能只用“Vulkan 支持”探测结果代替真实模型推理测试。
+## 0.3.0 — First real AI processing pipeline
 
-## 0.3.0 — 第一条真实 AI 图片处理链路
+- Integrate one real model and its permitted model assets.
+- Decode large source images in regions rather than retaining the full source and output in memory.
+- Feed overlapped tile inputs to the model, crop each model output to the tile's non-overlapping core, and write output incrementally.
+- Add OOM protection, cancellation and cleanup on failure.
 
-- 选定一个模型并纳入本地模型包。
-- 从原图读取尺寸与 EXIF 方向，避免整张高分辨率原图一次性解码进内存。
-- 按 TilePlanner 分块读取，保留周边上下文。
-- 单块推理后裁掉 overlap 对应的输出区域，只写入该块拥有的 core 区域。
-- 在输出文件中逐块写入，避免把超大最终图片完整驻留内存。
-- 对失败任务释放 Bitmap / Mat / NCNN 对象并清理残留临时文件。
+## 0.4.0 — Model variety and result comparison
 
-验收：单张测试图可以从导入、推理、预览到保存完整走通；对比原图和输出分辨率正确；低内存时不会直接 OOM。
+- Add an anime model, a general photo model and portrait restoration only after device testing.
+- Run selected models sequentially and present switchable comparison results.
+- Add a zoomable original/result comparison surface.
 
-## 0.4.0 — 专项模型与结果比较
+## 0.5.0 — Complete local workflow
 
-- 动漫：Real-CUGAN / Waifu2x / Anime 专用 ESRGAN 中经实测后择优接入。
-- 真人/人像：先接通用超分，再评估人脸修复模型。
-- 风景/通用：使用通用照片模型。
-- 多模型按顺序执行，临时保留比较结果，不并发加载多个模型。
-- 左右拖动分割线、缩放查看细节。
-
-验收：至少两个模型的输出可在同一比较界面查看；模型适用范围提示与实际支持一致。
-
-## 0.5.0 — 完整本地工作流
-
-- 保存到相册（MediaStore）。
-- 只有确认保存成功后才清理对应任务的临时输出。
-- 用户取消、处理失败、正常退出和下次启动时均有缓存清理策略。
-- 显示任务进度、当前模型、处理尺寸和预计剩余步骤，而不虚构准确耗时。
-- 设备温度和可用内存保护，必要时缩小 tile 或暂停后续模型。
-- 稳定签名 Release APK 和 GitHub Release 发布流程。
+- Save final results to Android MediaStore.
+- Clean temporary output only after successful save or explicit discard.
+- Add real task progress, model status, resource monitoring and device-temperature safeguards.
+- Prepare a stable signed release build and GitHub Releases workflow.

@@ -10,7 +10,6 @@ class TilePlannerTest {
         val width = 1000
         val height = 701
         val tiles = TilePlanner.plan(width, height, tileSize = 256, overlap = 16)
-
         val xCores = tiles.map { it.x }.distinctBy { it.coreStart }
         val yCores = tiles.map { it.y }.distinctBy { it.coreStart }
 
@@ -18,20 +17,14 @@ class TilePlannerTest {
         assertEquals(width, xCores.last().coreEnd)
         assertEquals(0, yCores.first().coreStart)
         assertEquals(height, yCores.last().coreEnd)
-
-        xCores.zipWithNext().forEach { (left, right) ->
-            assertEquals(left.coreEnd, right.coreStart)
-        }
-        yCores.zipWithNext().forEach { (top, bottom) ->
-            assertEquals(top.coreEnd, bottom.coreStart)
-        }
+        xCores.zipWithNext().forEach { (left, right) -> assertEquals(left.coreEnd, right.coreStart) }
+        yCores.zipWithNext().forEach { (top, bottom) -> assertEquals(top.coreEnd, bottom.coreStart) }
     }
 
     @Test
     fun plan_addsContextAroundInteriorTilesAndClampsAtEdges() {
         val tiles = TilePlanner.plan(600, 300, tileSize = 256, overlap = 16)
         val middleColumn = tiles.first { it.x.coreStart == 256 && it.y.coreStart == 0 }
-
         assertEquals(240, middleColumn.x.readStart)
         assertEquals(528, middleColumn.x.readEnd)
         assertEquals(16, middleColumn.x.cropBefore)
@@ -55,7 +48,6 @@ class TilePlannerTest {
     fun outputCropIsScaledByModelFactor() {
         val tile = TilePlanner.plan(600, 300, tileSize = 256, overlap = 16)
             .first { it.x.coreStart == 256 && it.y.coreStart == 0 }
-
         assertEquals(32, tile.x.cropBeforeOutput(scale = 2))
         assertEquals(32, tile.x.cropAfterOutput(scale = 2))
         assertEquals(64, tile.x.cropBeforeOutput(scale = 4))

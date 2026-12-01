@@ -1,89 +1,71 @@
-# 清晰工坊（ClarityLab）Android 项目
+# ClarityLab Android
 
-当前版本：`0.1.3`（构建流水线与分块规划基础）  
-应用方向：完全本地运行的 Android AI 图片增强工具  
-目标测试设备：OnePlus Ace 5 Pro / Android 16 / 16 GB RAM
+**Version:** `0.1.6`  
+**Application ID:** `com.claritylab.app`  
+**Purpose:** Fully local Android image enhancement app (AI inference is still under development).  
+**Target test device:** OnePlus Ace 5 Pro / Android 16 / 16 GB RAM.
 
-## 本次更新
+## What's new in 0.1.6
 
-- 为 GitHub Actions 增加 Android Debug APK 自动构建工作流。
-- 增加手动触发的 Release 变体构建工作流（当前产物为未签名 APK，不用于正式分发）。
-- 修正构建工具版本组合：AGP 9.3.1、Gradle 9.5.0、JDK 17、Kotlin/Compose Compiler Plugin 2.4.21。
-- 接入纯 Kotlin 的分块规划器：每块分为带上下文的读取区域和不重叠的核心输出区域。
-- 增加分块规划与模型推荐顺序的单元测试。
-- 更新第三方项目研究及许可证检查记录。
+- Fixed the GitHub Actions API 37 SDK package selection. SDK Manager publishes Android API 37.0 as `platforms;android-37.0`, not `platforms;android-37`.
+- Added a CI-only `platforms/android-37` compatibility link for the Android Gradle Plugin's integer `compileSdk = 37` path lookup.
+- Added explicit checks for SDK installation and the compatibility path before Gradle starts.
+- Kept the v0.1.5 compact home workspace and Material 3 bottom-sheet settings unchanged.
+- Kept Debug-only development APK builds; no unsigned Release APK is generated.
 
-## 当前已经具备
+## Current application features
 
-- Material Design 3 蓝白界面。
-- Android Photo Picker 导入单张图片，不申请读取整个相册的权限。
-- 手动选择图片类型：二次元 / 真人 / 风景建筑 / 通用。
-- 模型卡片展示名称、适用类型标签和用途说明。
-- 可勾选多个模型，设计为顺序执行并比较结果，不同时常驻多个模型。
-- 2× / 4× 放大倍率和降噪偏好控件。
-- TilePlanner 可生成带上下文重叠区、核心输出区不重叠的分块网格。
-- 临时会话目录和清理入口；应用启动时清理上次遗留临时文件，正常结束时尽力清理。
-- Manifest 不声明 `INTERNET` 权限，不配置服务器或云端接口。
-- 不建立图片历史数据库。模型文件与临时结果分开存放，缓存清理不会删除模型。
+- Visible app and launcher name: **ClarityLab**. No subtitle is displayed.
+- Compact home workspace with image preview and summary cards; the full settings list is not placed on the home page.
+- Manual image-category selection in a Material 3 modal bottom sheet: anime, portrait, landscape/building and general.
+- AI model selection in a modal bottom sheet. Model names show suitability tags and category recommendations. Up to three may be selected and are intended to run sequentially.
+- Output scale and denoise preference are configured together in a bottom sheet.
+- Advanced information appears in a separate bottom sheet.
+- The image preview shows source resolution, MIME type, file size and estimated output dimensions.
+- Processing and result pages are scaffolds for future engine output.
+- `applicationId` remains `com.claritylab.app` to preserve app identity across upgrades.
 
-## 尚未完成（重要）
+## Current limitations (important)
 
-当前版本仍然**不能真正进行 AI 图片修复或超分辨率处理**。NCNN/Vulkan JNI 推理层、真实模型适配器、模型权重导入、图片分块读取/推理/合成、保存到相册和结果对比视图尚未完成。
+The app currently provides the redesigned UI and local image-selection/preview flow, but **does not yet perform real AI image enhancement**. The NCNN/Vulkan JNI runtime, model assets, model-specific inference adapters, tile inference/stitching, cancellation, and MediaStore saving are not yet integrated. Pressing the processing button will explicitly report that the model/runtime is unavailable rather than pretend that an image was enhanced.
 
-点击“检查模型并开始处理”会明确提示推理层或模型文件未就绪，不会用普通锐化假装 AI 修复。
+The advanced-settings sheet describes the planned resource and tile strategy. The existing `TilePlanner` only calculates tile geometry; it does not yet execute model inference or dynamically calibrate tile sizes on the phone.
 
-`TilePlanner` 当前只负责生成分块坐标与裁切上下文，不会自行处理图片，也不会自动判断设备可承受的 tile 尺寸。动态 tile 尺寸必须在实际模型和目标设备上测得峰值内存后再实现。
+## Build with GitHub Actions
 
-## GitHub Actions 构建 APK
+The project includes only one development workflow:
 
-项目已包含：`.github/workflows/android-ci.yml`。
+`.github/workflows/ClarityLab_Import_Bootstrap_Workflow.yml`
 
-1. 在 GitHub 新建一个空仓库。
-2. 解压源码包，把 `ClarityLab_Android` 文件夹中的全部内容（包括 `.github` 目录）上传到仓库根目录。
-3. 推送到 `main` 或 `master` 分支，或者在 GitHub 仓库的 **Actions** 页面手动运行 **Android CI**。
-4. 工作流成功后，打开该次运行记录，在 **Artifacts** 下载 `ClarityLab-debug-<commit>`。
-5. 解压后得到 `app-debug.apk`，传到手机安装测试。
+1. Replace the repository's fixed-name workflow with `ClarityLab_0.1.6_Import_Bootstrap_Workflow.yml` from the BuildConfig package.
+2. Upload `ClarityLab_0.1.6_GitHub_Import.zip` to the root of the `ACG-Sakura/ClarityLab` repository and commit it.
+3. The workflow validates the ZIP filename against `versionName`, extracts the source, installs the Android SDK platform, runs unit tests and builds a Debug APK.
+4. For API 37, the workflow installs `platforms;android-37.0`. It then creates the `platforms/android-37` compatibility link required for AGP's `compileSdk = 37` lookup.
+5. Open the Actions run and download `ClarityLab-0.1.6-Debug-APK`. The artifact contains `ClarityLab_0.1.6_Debug.apk`.
 
-Debug APK 使用 Android Gradle Plugin 自动生成的 debug 签名。它适合开发测试；GitHub 执行器每次都是干净环境时，debug 密钥不保证跨运行一致，因此新版本覆盖安装可能提示签名不一致。此时先卸载旧测试版再安装新 APK。正式长期升级需要配置固定的私有签名密钥。
+For a manual run, open Actions → **Import versioned ClarityLab ZIP and build Debug APK** → Run workflow. It selects the highest versioned import ZIP in the repository.
 
-`.github/workflows/release-build.yml` 目前只构建 **unsigned Release APK**，用于验证 release 变体，不可直接当作正式安装包分发。后续会在配置固定 keystore 与 GitHub Secrets 后加入签名发布。
+The workflow keeps the uploaded versioned ZIP in the repository after import. This prevents the bot's source-import commit from triggering a second build by deleting the ZIP. Old import ZIPs can be removed manually when convenient.
 
-### 本地构建
+Debug APKs use the runner-generated debug signing key. Keys are not guaranteed to match between separate GitHub runner sessions, so Android may require uninstalling an earlier debug build before installing a later one. Do not treat the Debug APK as a signed release package.
 
-需要 JDK 17、Android SDK Platform 36、Build Tools 36.0.0 和 Gradle 9.5.0。当前交付包的 GitHub Actions 使用预装 Gradle 发行版执行构建，不依赖仓库内的 Wrapper JAR。若要在本机使用 Wrapper，先安装 Gradle 9.5.0，再运行 `./bootstrap-wrapper.sh`（Windows 运行 `bootstrap-wrapper.bat`）生成 `gradlew`、`gradlew.bat` 和 Wrapper JAR，然后执行 `./gradlew :app:testDebugUnitTest :app:assembleDebug`。
+## Toolchain
 
-> 当前容器未安装 Android SDK/Gradle，也不能访问 GitHub 拉取依赖，因此此处没有声称已完成本地 Gradle 编译。以 GitHub Actions 的真实构建结果作为首个构建验收。
+- Android Gradle Plugin: 9.3.1
+- Gradle: 9.5.0
+- JDK: 17
+- Kotlin / Compose Compiler Plugin: 2.4.21
+- Compose BOM: 2026.09.00
+- `compileSdk`: 37 (API package 37.0)
+- `targetSdk`: 36
+- `minSdk`: 26
 
-## 工具链
+The repository contains `gradle-wrapper.properties` but not the generated wrapper JAR. GitHub Actions installs Gradle 9.5.0 via `gradle/actions/setup-gradle@v4`. To generate a local wrapper, install Gradle 9.5.0 first and run `./bootstrap-wrapper.sh` (Windows: `bootstrap-wrapper.bat`).
 
-- Android Gradle Plugin：9.3.1
-- Gradle：9.5.0
-- JDK：17
-- Kotlin / Compose Compiler Plugin：2.4.21
-- Compose BOM：2026.09.00
-- compileSdk / targetSdk：36
-- minSdk：26（Android 8.0）
+## Privacy and temporary files
 
-## 上游项目参考
-
-详见 [`docs/UPSTREAM_RESEARCH.md`](docs/UPSTREAM_RESEARCH.md) 和 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。当前参考实现尚未直接复制到工程中，模型权重也未捆绑。接入时逐项核对代码与权重许可证。
-
-主要参考：
-- [Tencent ncnn](https://github.com/Tencent/ncnn)
-- [RealCUGAN Android SDK](https://github.com/aoihoshizaki/realcugan-android-sdk)
-- [MatUnCNN](https://github.com/Celesth/MatUnCNN)
-- [RealSR-NCNN-Android](https://github.com/ra1nyxin/RealSR-NCNN-Android)
-- [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN)
-
-## 下一阶段
-
-1. 将 RealCUGAN Android SDK 的 JNI/NCNN 后端作为第一条接入候选，固定上游 commit 并检查全部第三方依赖。
-2. 完成 `arm64-v8a` JNI 构建、Vulkan 能力检测和 CPU fallback。
-3. 在 OnePlus Ace 5 Pro 实机上先跑小图，记录 GPU/CPU 稳定性、耗时、内存和温度。
-4. 实现分块图片读取、单块推理、输出裁边与合成，再进行大图压力测试。
-5. 加入真实模型和模型许可证清单，优先打通一个动漫模型及一个通用照片模型。
-6. 完成多模型顺序比较、MediaStore 保存和自动清理。
-
-## 隐私与缓存
-
-所有图片处理目标均为本地执行。当前版本不包含网络权限，不实现上传、账号或统计。正常结束时尽力清理临时缓存；如果进程被系统直接终止，下一次启动时会清理遗留会话目录。模型文件应存放在 `filesDir/models/`，不能放入会话缓存目录。保存到系统相册的最终作品属于用户文件，不会被缓存清理删除。
+- No `INTERNET` permission is declared.
+- The app uses Android Photo Picker and does not request broad photo-library access.
+- No image-processing history database is used.
+- Temporary session files are cleared at app startup and best-effort on normal activity destruction. Android may terminate a process without running an exit callback, so previous-session cleanup is also performed on next launch.
+- Model files are stored separately from temporary session data and must not be deleted by cache cleanup.
