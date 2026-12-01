@@ -1,3 +1,14 @@
+## 0.1.11 — 2026-12-01
+
+- Bumped Android `versionCode` from 11 to 12 and `versionName` from 0.1.10 to 0.1.11.
+- Added JNI queries for the Vulkan physical-device name and physical-device type using NCNN `get_gpu_info()`. Software Vulkan CPU devices are not reported as GPU acceleration.
+- Added live inference status reporting: the processing page distinguishes Vulkan initialization, confirmed first-tile Vulkan execution, direct CPU execution and CPU retry after a Vulkan error.
+- Added per-image final diagnostics: actual selected backend path, GPU device name when Vulkan completes, CPU reason when applicable, end-to-end processing time, tile count and average JNI tile-call duration.
+- A Vulkan route is only marked active after the first native tile call returns successfully. If a handled Vulkan tile/session error occurs, the output is discarded and the image is restarted from the beginning on CPU.
+- Clarified in UI/documentation that the average tile time measures the full JNI tile call (including input/output transfer and conversion), not an isolated Vulkan kernel benchmark.
+- Added unit tests for Vulkan, CPU-fallback and CPU-only diagnostic/status mapping.
+- No model weights, UI layout or image-processing algorithm were changed.
+
 # Changelog
 
 ## 0.1.10 — 2026-12-01

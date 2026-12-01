@@ -1,19 +1,17 @@
 # ClarityLab Android
 
-**Version:** `0.1.10`  
+**Version:** `0.1.11`  
 **Application ID:** `com.claritylab.app`  
 **Purpose:** Local Android image enhancement; first native model path is Real-ESRGAN x4plus-anime through NCNN.  
 **Target test device:** OnePlus Ace 5 Pro / Android 16 / 16 GB RAM.
 
-## What's new in 0.1.10
+## What's new in 0.1.11
 
-- Fixed the native JNI compile error: the prebuilt NCNN Android package disables C++ exceptions, so the ClarityLab bridge now uses explicit return codes and checked allocations without `try`/`catch`.
-- Made `-fno-exceptions` and `-fno-rtti` explicit for the JNI bridge target.
-- Fixed the model-download source used by GitHub Actions. The previous `Real-ESRGAN-ncnn-vulkan` v0.2.0 Ubuntu asset is a small executable-only archive and does not contain the `.param`/`.bin` weights that ClarityLab needs.
-- Switched to the full portable Ubuntu archive published by the official `xinntao/Real-ESRGAN` v0.2.5.0 release.
-- Added a minimum archive-size guard, explicit checks for both expected Anime model files, a helpful archive-content diagnostic, and SHA-256 logging for the downloaded archive and staged model pair.
-- Advanced Android `versionCode` to `11` and `versionName` to `0.1.10`.
-- No UI behavior, model download source, model graph or model weights were changed from v0.1.9; this is a native build-compatibility repair.
+- Advanced Android `versionCode` to `12` and `versionName` to `0.1.11`.
+- Added NCNN Vulkan physical-device name/type reporting through JNI; software Vulkan CPU devices are not labelled as GPU acceleration.
+- Added live processing-page backend status and per-image result diagnostics: Vulkan/CPU path, GPU name, CPU fallback reason, total elapsed time, tile count and average JNI tile-call duration.
+- Vulkan is only marked active after the first native tile call returns successfully. Handled Vulkan failures cause the partial output to be discarded and the whole image to be retried on CPU.
+- Added unit tests for diagnostic/status mapping. No model weights or image-processing algorithm were changed.
 
 ## What works in this milestone
 
@@ -25,8 +23,15 @@
 
 ## Important limits and behavior
 
-- This is not yet device-validated. A successful GitHub native Debug APK build does not prove that the Adreno Vulkan driver can run the model correctly.
-- If Vulkan initialization or a native Vulkan tile fails with a handled backend error, the current image is restarted using NCNN CPU inference. A system kill, driver-level process crash or device reset cannot be guaranteed to recover automatically.
+## Inference diagnostics semantics
+
+- The displayed Vulkan device name comes from NCNN's Vulkan physical-device information. NCNN device type 3 (CPU) is never treated as GPU acceleration; types 0–2 are the discrete/integrated/virtual GPU paths.
+- The app reports Vulkan as the completed backend only if all tiles finish through the Vulkan-enabled NCNN path without triggering the handled CPU-retry path. This confirms the NCNN Vulkan path; NCNN can still place unsupported operators on CPU.
+- If Vulkan initialization/device discovery is unavailable, the task runs directly on CPU and reports that reason. If a Vulkan session/tile fails with a handled native error, ClarityLab discards the partial output and restarts that image on CPU.
+- Total elapsed time includes model preparation, decode, tile inference, output composition and PNG encoding. Average per-tile timing measures the full JNI call and data transfer, not only GPU kernel time.
+
+- Real image processing and 4× dimensions were confirmed on the target phone with v0.1.10 (996 × 1280 → 3984 × 5120). The v0.1.11 diagnostic screen still needs a fresh install/build to verify the reported backend and GPU name; an image result alone does not prove Vulkan was used.
+- If Vulkan initialization or a native Vulkan tile fails with a handled backend error, the current image is restarted using NCNN CPU inference and the reason is included in the result diagnostics. A system kill, driver-level process crash or device reset cannot be guaranteed to recover automatically.
 - Only `arm64-v8a` is packaged in this development build, matching the target phone. x86 emulator images are not supported by this APK.
 - Pause/cancel is safe at image boundaries. A tile already executing in JNI/Vulkan is allowed to finish before the next safe cancellation check.
 - The current model does not expose a separate denoise-strength parameter. The four UI denoise presets are preserved for future model adapters; with Real-ESRGAN Anime the engine reports that the requested denoise preset is not independently applied.
@@ -41,12 +46,12 @@ The project contains one development workflow:
 
 `.github/workflows/ClarityLab_Import_Bootstrap_Workflow.yml`
 
-1. Replace the repository's fixed-name workflow with `ClarityLab_0.1.10_Import_Bootstrap_Workflow.yml` from the BuildConfig package. Keep the filename inside GitHub exactly `ClarityLab_Import_Bootstrap_Workflow.yml` and commit this change first.
-2. Upload `ClarityLab_0.1.10_GitHub_Import.zip` to the root of `ACG-Sakura/ClarityLab` and commit it afterward.
+1. Replace the repository's fixed-name workflow with `ClarityLab_0.1.11_Import_Bootstrap_Workflow.yml` from the BuildConfig package. Keep the filename inside GitHub exactly `ClarityLab_Import_Bootstrap_Workflow.yml` and commit this change first.
+2. Upload `ClarityLab_0.1.11_GitHub_Import.zip` to the root of `ACG-Sakura/ClarityLab` and commit it afterward.
 3. The workflow validates the version, installs Android API 37.0, NDK `29.0.14206865` and CMake `3.31.6`.
 4. It downloads the NCNN `20260526` Android Vulkan package and verifies its published SHA-256.
 5. It downloads the full Ubuntu portable archive from the official Real-ESRGAN v0.2.5.0 release (not the small CLI-only archive), checks the archive size and ZIP integrity, then verifies the `realesrgan-x4plus-anime.param` and `.bin` files before staging them into APK assets.
-6. It runs `:app:testDebugUnitTest` and `:app:assembleDebug`, then uploads one artifact: `ClarityLab-0.1.10-Debug-APK`. The APK inside is `ClarityLab_0.1.10_Debug.apk`.
+6. It runs `:app:testDebugUnitTest` and `:app:assembleDebug`, then uploads one artifact: `ClarityLab-0.1.11-Debug-APK`. The APK inside is `ClarityLab_0.1.11_Debug.apk`.
 
 For a manual run, open Actions → **Import versioned ClarityLab ZIP and build Debug APK** → Run workflow. It selects the highest versioned import ZIP in the repository. The uploaded versioned ZIP is retained after source import, so the bot's follow-up commit does not trigger a duplicate build.
 

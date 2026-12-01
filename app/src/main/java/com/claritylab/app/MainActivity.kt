@@ -106,6 +106,9 @@ import com.claritylab.app.data.ModelSpec
 import com.claritylab.app.engine.DeviceResourcePolicy
 import com.claritylab.app.engine.EngineResult
 import com.claritylab.app.engine.ImageProcessingRequest
+import com.claritylab.app.engine.InferenceBackend
+import com.claritylab.app.engine.InferenceDiagnostics
+import com.claritylab.app.engine.InferenceStatus
 import com.claritylab.app.engine.NcnnImageProcessingEngine
 import com.claritylab.app.engine.TileExecutionPolicy
 import com.claritylab.app.util.CacheSessionManager
@@ -175,7 +178,9 @@ private data class BatchTask(
     val message: String? = null,
     val progress: Float = 0f,
     val outputUris: List<Uri> = emptyList(),
-    val savedUris: List<Uri> = emptyList()
+    val savedUris: List<Uri> = emptyList(),
+    val inferenceStatus: InferenceStatus? = null,
+    val inferenceDiagnostics: InferenceDiagnostics? = null
 )
 
 @Composable
@@ -353,7 +358,15 @@ private fun ClarityLabApp() {
                 // dispatches only one tile at a time and yields after each completed tile.
                 val livePolicy = DeviceResourcePolicy.current(context)
                 batchPolicy = livePolicy
-                updateTask(index, task.copy(status = BatchStatus.PROCESSING, message = "正在处理当前图片。"))
+                updateTask(
+                    index,
+                    task.copy(
+                        status = BatchStatus.PROCESSING,
+                        message = "正在检测推理设备。",
+                        inferenceStatus = null,
+                        inferenceDiagnostics = null
+                    )
+                )
                 val result = try {
                     withContext(Dispatchers.Default) {
                         engine.process(
@@ -372,6 +385,12 @@ private fun ClarityLabApp() {
                                         val latest = batchTasks.getOrNull(index) ?: return@launch
                                         updateTask(index, latest.copy(progress = fraction.coerceIn(0f, 1f), message = "当前图片处理 ${(fraction * 100).toInt()}%"))
                                     }
+                                },
+                                onInferenceStatus = { status ->
+                                    scope.launch(Dispatchers.Main.immediate) {
+                                        val latest = batchTasks.getOrNull(index) ?: return@launch
+                                        updateTask(index, latest.copy(inferenceStatus = status))
+                                    }
                                 }
                             )
                         )
@@ -382,19 +401,24 @@ private fun ClarityLabApp() {
                     EngineResult.Failure(error.message ?: "处理时发生未知错误。")
                 }
                 when (result) {
-                    is EngineResult.Success -> updateTask(
-                        index,
-                        task.copy(
-                            status = BatchStatus.COMPLETED,
-                            progress = 1f,
-                            message = result.warning?.let { "处理完成。$it" } ?: "处理完成。",
-                            outputUris = result.outputUris
+                    is EngineResult.Success -> {
+                        val latest = batchTasks.getOrNull(index) ?: task
+                        updateTask(
+                            index,
+                            latest.copy(
+                                status = BatchStatus.COMPLETED,
+                                progress = 1f,
+                                message = result.warning?.let { "处理完成。$it" } ?: "处理完成。",
+                                outputUris = result.outputUris,
+                                inferenceStatus = result.diagnostics?.toStatus() ?: latest.inferenceStatus,
+                                inferenceDiagnostics = result.diagnostics
+                            )
                         )
-                    )
-                    is EngineResult.Failure -> updateTask(
-                        index,
-                        task.copy(status = BatchStatus.FAILED, progress = 0f, message = result.reason)
-                    )
+                    }
+                    is EngineResult.Failure -> {
+                        val latest = batchTasks.getOrNull(index) ?: task
+                        updateTask(index, latest.copy(status = BatchStatus.FAILED, progress = 0f, message = result.reason))
+                    }
                     is EngineResult.Unavailable -> {
                         updateTask(index, task.copy(status = BatchStatus.BLOCKED, progress = 0f, message = result.reason))
                         for (pending in index + 1 until batchTasks.size) {
@@ -1118,6 +1142,39 @@ private fun BatchTaskRow(index: Int, task: BatchTask) {
             Column(modifier = Modifier.weight(1f)) {
                 Text("图片 $index · ${task.image.info.resolution}", fontWeight = FontWeight.SemiBold)
                 Text(task.message ?: task.status.title, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                task.inferenceStatus?.let { status ->
+                    val backendLabel = when {
+                        status.backend == InferenceBackend.VULKAN && status.active && task.status == BatchStatus.COMPLETED -> "Vulkan GPU 推理完成"
+                        status.backend == InferenceBackend.VULKAN && status.active -> "Vulkan GPU 正在推理"
+                        status.backend == InferenceBackend.VULKAN -> "正在初始化 Vulkan GPU"
+                        status.backend == InferenceBackend.CPU && status.vulkanAttempted && status.active && task.status == BatchStatus.COMPLETED -> "CPU 推理完成（Vulkan 回退）"
+                        status.backend == InferenceBackend.CPU && status.vulkanAttempted && status.active -> "CPU 正在推理（Vulkan 回退）"
+                        status.backend == InferenceBackend.CPU && status.vulkanAttempted -> "正在切换 CPU（Vulkan 回退）"
+                        status.backend == InferenceBackend.CPU && status.active && task.status == BatchStatus.COMPLETED -> "CPU 推理完成"
+                        status.backend == InferenceBackend.CPU && status.active -> "CPU 正在推理"
+                        else -> "正在准备 CPU 推理"
+                    }
+                    val deviceSuffix = status.deviceName?.let { " · $it" }.orEmpty()
+                    Text(
+                        "推理设备：$backendLabel$deviceSuffix",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (status.backend == InferenceBackend.VULKAN) Color(0xFF23834A) else MaterialTheme.colorScheme.secondary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (status.cpuReason != null) {
+                        Text("CPU 原因：${status.cpuReason}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                task.inferenceDiagnostics?.let { diagnostics ->
+                    Text(
+                        "总耗时 ${formatElapsed(diagnostics.totalElapsedMillis)} · ${diagnostics.tileCount} 个分块 · 平均单块 JNI 推理 ${diagnostics.averageTileInferenceMillis} ms",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.secondary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
                 if (task.status == BatchStatus.PROCESSING) {
                     Spacer(Modifier.height(4.dp))
                     LinearProgressIndicator(progress = { task.progress }, modifier = Modifier.fillMaxWidth())
@@ -1135,6 +1192,17 @@ private fun BatchTaskRow(index: Int, task: BatchTask) {
     }
 }
 
+
+private fun formatElapsed(millis: Long): String {
+    val safeMillis = millis.coerceAtLeast(0L)
+    return if (safeMillis >= 60_000L) {
+        val minutes = safeMillis / 60_000L
+        val seconds = (safeMillis % 60_000L) / 1_000L
+        "${minutes}分${seconds.toString().padStart(2, '0')}秒"
+    } else {
+        String.format(Locale.getDefault(), "%.1f 秒", safeMillis / 1_000.0)
+    }
+}
 
 @androidx.annotation.RequiresApi(Build.VERSION_CODES.Q)
 private fun saveCachedOutputToGallery(context: Context, sourceUri: Uri): Uri {

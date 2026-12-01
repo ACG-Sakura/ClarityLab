@@ -43,6 +43,35 @@ Java_com_claritylab_app_engine_NcnnNative_nativeGetGpuCount(JNIEnv*, jobject) {
 #endif
 }
 
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_claritylab_app_engine_NcnnNative_nativeGetGpuName(JNIEnv* env, jobject, jint gpu_id) {
+#if NCNN_VULKAN
+    if (ensure_gpu_instance() != 0 || gpu_id < 0 || gpu_id >= ncnn::get_gpu_count()) {
+        return nullptr;
+    }
+    const char* name = ncnn::get_gpu_info(gpu_id).device_name();
+    if (name == nullptr || name[0] == '\0') return nullptr;
+    return env->NewStringUTF(name);
+#else
+    (void)env;
+    (void)gpu_id;
+    return nullptr;
+#endif
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_claritylab_app_engine_NcnnNative_nativeGetGpuType(JNIEnv*, jobject, jint gpu_id) {
+#if NCNN_VULKAN
+    if (ensure_gpu_instance() != 0 || gpu_id < 0 || gpu_id >= ncnn::get_gpu_count()) {
+        return -1;
+    }
+    return ncnn::get_gpu_info(gpu_id).type();
+#else
+    (void)gpu_id;
+    return -1;
+#endif
+}
+
 extern "C" JNIEXPORT jlong JNICALL
 Java_com_claritylab_app_engine_NcnnNative_nativeCreateSession(
         JNIEnv*, jobject, jboolean use_vulkan, jint gpu_id, jint cpu_threads) {

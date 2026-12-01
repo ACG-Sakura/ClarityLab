@@ -1,3 +1,14 @@
+## 0.1.11 — inference backend visibility
+
+- [x] Query the Vulkan device name from NCNN via JNI.
+- [x] Report Vulkan initialization and confirmed first-tile execution in the processing UI.
+- [x] Distinguish direct CPU execution from CPU retry after a handled Vulkan failure.
+- [x] Record per-image end-to-end duration, tile count and average JNI tile-call duration.
+- [x] Add unit tests for diagnostic/status mapping.
+- [ ] Verify Android Gradle + NDK Debug APK build in GitHub Actions.
+- [ ] Confirm the displayed backend and device name on the OnePlus Ace 5 Pro.
+- [ ] Stress-test repeated/batch inference, thermal behavior and Vulkan fallback.
+
 # Development roadmap
 
 ## 0.1.10 — JNI no-exceptions build compatibility
@@ -6,8 +17,10 @@
 - [x] Replace bridge-owned temporary `std::vector` / `std::string` allocations with checked JNI string access and checked `malloc` allocations.
 - [x] Use NCNN status codes and explicit cleanup paths for native model loading and tile processing.
 - [x] Make `-fno-exceptions` and `-fno-rtti` explicit on the JNI target.
-- [ ] Verify the corrected Android native Debug APK build in GitHub Actions.
-- [ ] Test actual Vulkan inference on the OnePlus Ace 5 Pro / Adreno GPU.
+- [x] Verify the corrected Android native Debug APK build in GitHub Actions.
+- [x] Complete one real image inference and confirm expected 4× dimensions on the target phone.
+- [ ] Verify whether the successful run used Vulkan GPU or CPU fallback.
+- [ ] Stress-test repeated/batch inference, thermal behavior and Vulkan fallback.
 
 ## 0.1.8 — First native Real-ESRGAN Anime integration
 
@@ -18,8 +31,10 @@
 - [x] Connect overlapped tile planning to region decode, inference, core crop and output assembly.
 - [x] Add per-tile progress callbacks and serial tile scheduling with a yield between tiles.
 - [x] Add output-memory checks, native resource cleanup and MediaStore save.
-- [ ] Verify the new native Debug APK builds in GitHub Actions.
-- [ ] Test actual Vulkan inference on the OnePlus Ace 5 Pro / Adreno GPU.
+- [x] Verify the new native Debug APK builds in GitHub Actions.
+- [x] Complete a real Anime image enhancement on the OnePlus Ace 5 Pro and confirm 4× dimensions (996 × 1280 → 3984 × 5120).
+- [ ] Verify whether the successful image used Vulkan GPU or CPU fallback.
+- [ ] Stress-test repeated/batch inference, thermal behavior and Vulkan fallback.
 - [ ] Compare CPU and Vulkan output, speed, memory, temperature and UI responsiveness.
 - [ ] Test large images, transparency, EXIF orientation, failed save and app termination.
 

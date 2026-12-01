@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.BitmapRegionDecoder
 import android.graphics.Rect
+import android.os.SystemClock
 import android.net.Uri
 import com.claritylab.app.data.ImageCategory
 import com.claritylab.app.engine.tiles.TilePlanner
@@ -32,11 +33,59 @@ data class ImageProcessingRequest(
     val tileOverlap: Int,
     val maxConcurrentTiles: Int = 1,
     val yieldBetweenTiles: Boolean = true,
-    val onProgress: (Float) -> Unit = {}
+    val onProgress: (Float) -> Unit = {},
+    val onInferenceStatus: (InferenceStatus) -> Unit = {}
 )
 
+enum class InferenceBackend(val displayName: String) {
+    VULKAN("Vulkan GPU"),
+    CPU("CPU")
+}
+
+/** NCNN GpuInfo::type(): 0 discrete, 1 integrated, 2 virtual, 3 CPU. */
+internal fun isHardwareVulkanDevice(gpuCount: Int, gpuType: Int): Boolean =
+    gpuCount > 0 && gpuType in 0..2
+
+data class InferenceStatus(
+    val backend: InferenceBackend,
+    val deviceName: String? = null,
+    val active: Boolean = false,
+    val vulkanAttempted: Boolean = false,
+    val cpuReason: String? = null
+)
+
+data class InferenceDiagnostics(
+    val backend: InferenceBackend,
+    val deviceName: String?,
+    val vulkanAttempted: Boolean,
+    val cpuReason: String?,
+    val totalElapsedMillis: Long,
+    val tileCount: Int,
+    val averageTileInferenceMillis: Long
+) {
+    fun toStatus(): InferenceStatus = InferenceStatus(
+        backend = backend,
+        deviceName = deviceName,
+        active = true,
+        vulkanAttempted = vulkanAttempted,
+        cpuReason = cpuReason
+    )
+}
+
+private data class InferenceRunStats(
+    val tileCount: Int,
+    val totalTileInferenceNanos: Long
+) {
+    val averageTileInferenceMillis: Long
+        get() = if (tileCount == 0) 0L else totalTileInferenceNanos / tileCount / 1_000_000L
+}
+
 sealed interface EngineResult {
-    data class Success(val outputUris: List<Uri>, val warning: String? = null) : EngineResult
+    data class Success(
+        val outputUris: List<Uri>,
+        val warning: String? = null,
+        val diagnostics: InferenceDiagnostics? = null
+    ) : EngineResult
     data class Unavailable(val reason: String) : EngineResult
     data class Failure(val reason: String) : EngineResult
 }
@@ -55,7 +104,7 @@ private class NativeBackendException(message: String) : Exception(message)
 class NcnnImageProcessingEngine(private val context: Context) : ImageProcessingEngine {
     override suspend fun process(request: ImageProcessingRequest): EngineResult {
         if (request.category != ImageCategory.ANIME) {
-            return EngineResult.Unavailable("v0.1.10 首先接入二次元模型。请将图片类型设为“二次元 / 动漫”。")
+            return EngineResult.Unavailable("v0.1.11 首先接入二次元模型。请将图片类型设为“二次元 / 动漫”。")
         }
         if (request.modelIds != listOf(ANIME_MODEL_ID)) {
             return EngineResult.Unavailable("当前已接入 Real-ESRGAN Anime。其他模型仍在适配中，请只选择该模型。")
@@ -70,11 +119,11 @@ class NcnnImageProcessingEngine(private val context: Context) : ImageProcessingE
             return EngineResult.Failure("当前移动端推理固定为单分块串行执行，以控制 GPU 和内存压力。")
         }
 
+        val imageStartedAt = SystemClock.elapsedRealtime()
         return try {
             withContext(Dispatchers.IO) {
                 val modelFiles = ensureModelFiles()
                 val output = createOutputFile()
-                var warning: String? = null
                 try {
                     val gpuCount = try {
                         NcnnNative.nativeGetGpuCount()
@@ -82,47 +131,124 @@ class NcnnImageProcessingEngine(private val context: Context) : ImageProcessingE
                         throw NativeBackendException("NCNN 原生库未正确加载：${error.message ?: "未知错误"}")
                     }
 
-                    if (gpuCount > 0) {
-                        try {
+                    var backend = InferenceBackend.CPU
+                    var deviceName: String? = null
+                    var vulkanAttempted = false
+                    var cpuReason: String? = null
+                    val stats: InferenceRunStats
+
+                    val gpuType = if (gpuCount > 0) {
+                        runCatching { NcnnNative.nativeGetGpuType(0) }.getOrDefault(-1)
+                    } else {
+                        -1
+                    }
+                    val candidateDeviceName = if (gpuCount > 0) {
+                        runCatching { NcnnNative.nativeGetGpuName(0) }
+                            .getOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+                    } else {
+                        null
+                    }
+                    // NCNN GpuInfo::type(): 0 discrete, 1 integrated, 2 virtual, 3 CPU.
+                    // Do not call a software Vulkan CPU device a GPU acceleration path.
+                    val hasHardwareVulkanDevice = isHardwareVulkanDevice(gpuCount, gpuType)
+
+                    if (hasHardwareVulkanDevice) {
+                        deviceName = candidateDeviceName
+                        backend = InferenceBackend.VULKAN
+                        vulkanAttempted = true
+                        request.onInferenceStatus(
+                            InferenceStatus(
+                                backend = InferenceBackend.VULKAN,
+                                deviceName = deviceName,
+                                active = false,
+                                vulkanAttempted = true
+                            )
+                        )
+                        stats = try {
                             runTiledInference(
                                 request = request,
                                 paramFile = modelFiles.first,
                                 modelFile = modelFiles.second,
                                 outputFile = output,
                                 useVulkan = true,
-                                gpuId = 0
+                                gpuId = 0,
+                                deviceName = deviceName,
+                                vulkanAttempted = true,
+                                cpuReason = null
                             )
                         } catch (error: NativeBackendException) {
                             output.delete()
-                            warning = "Vulkan 推理未能完成，已回退 CPU：${error.message}"
+                            backend = InferenceBackend.CPU
+                            cpuReason = "Vulkan 推理未能完成，已回退 CPU：${error.message ?: "未知原因"}"
+                            request.onProgress(0f)
+                            request.onInferenceStatus(
+                                InferenceStatus(
+                                    backend = InferenceBackend.CPU,
+                                    active = false,
+                                    vulkanAttempted = true,
+                                    cpuReason = cpuReason
+                                )
+                            )
                             runTiledInference(
                                 request = request,
                                 paramFile = modelFiles.first,
                                 modelFile = modelFiles.second,
                                 outputFile = output,
                                 useVulkan = false,
-                                gpuId = 0
+                                gpuId = 0,
+                                deviceName = null,
+                                vulkanAttempted = vulkanAttempted,
+                                cpuReason = cpuReason
                             )
                         }
                     } else {
-                        warning = "当前设备未报告可用的 Vulkan GPU，已使用 CPU 推理。"
-                        runTiledInference(
+                        backend = InferenceBackend.CPU
+                        cpuReason = when {
+                            gpuCount < 0 -> "Vulkan 初始化失败或系统 Vulkan 驱动不可用；本次直接使用 CPU。"
+                            gpuCount == 0 -> "设备未报告可用的 Vulkan 设备；本次直接使用 CPU。"
+                            gpuType == 3 -> "Vulkan 枚举到的是 CPU 软件设备${candidateDeviceName?.let { "（$it）" }.orEmpty()}，不将其计作 GPU 加速；本次直接使用 CPU。"
+                            else -> "无法确认 Vulkan 设备类型（代码 $gpuType）；为避免误报 GPU 加速，本次直接使用 CPU。"
+                        }
+                        request.onInferenceStatus(
+                            InferenceStatus(
+                                backend = InferenceBackend.CPU,
+                                active = false,
+                                vulkanAttempted = false,
+                                cpuReason = cpuReason
+                            )
+                        )
+                        stats = runTiledInference(
                             request = request,
                             paramFile = modelFiles.first,
                             modelFile = modelFiles.second,
                             outputFile = output,
                             useVulkan = false,
-                            gpuId = 0
+                            gpuId = 0,
+                            deviceName = null,
+                            vulkanAttempted = false,
+                            cpuReason = cpuReason
                         )
                     }
 
-                    if (request.denoiseStrength > 0f) {
-                        warning = listOfNotNull(
-                            warning,
-                            "Real-ESRGAN Anime 当前不提供独立降噪档位；本次使用模型默认修复方式。"
-                        ).joinToString(" ")
-                    }
-                    EngineResult.Success(listOf(Uri.fromFile(output)), warning)
+                    val totalElapsedMillis = (SystemClock.elapsedRealtime() - imageStartedAt).coerceAtLeast(0L)
+                    val diagnostics = InferenceDiagnostics(
+                        backend = backend,
+                        deviceName = if (backend == InferenceBackend.VULKAN) deviceName else null,
+                        vulkanAttempted = vulkanAttempted,
+                        cpuReason = cpuReason,
+                        totalElapsedMillis = totalElapsedMillis,
+                        tileCount = stats.tileCount,
+                        averageTileInferenceMillis = stats.averageTileInferenceMillis
+                    )
+
+                    val denoiseWarning = if (request.denoiseStrength > 0f) {
+                        "Real-ESRGAN Anime 当前不提供独立降噪档位；本次使用模型默认修复方式。"
+                    } else null
+                    EngineResult.Success(
+                        outputUris = listOf(Uri.fromFile(output)),
+                        warning = denoiseWarning,
+                        diagnostics = diagnostics
+                    )
                 } catch (error: kotlinx.coroutines.CancellationException) {
                     output.delete()
                     throw error
@@ -142,7 +268,7 @@ class NcnnImageProcessingEngine(private val context: Context) : ImageProcessingE
         } catch (error: SecurityException) {
             EngineResult.Failure("无法读取所选图片，请重新从相册选择。")
         } catch (error: OutOfMemoryError) {
-            EngineResult.Failure("图片输出尺寸超出当前可用内存。请换用较小图片，或稍后重试。")
+            EngineResult.Failure("图片输出尺寸超出当前可用内存。")
         } catch (error: Exception) {
             EngineResult.Failure(error.message ?: "图片处理失败。")
         }
@@ -196,8 +322,11 @@ class NcnnImageProcessingEngine(private val context: Context) : ImageProcessingE
         modelFile: File,
         outputFile: File,
         useVulkan: Boolean,
-        gpuId: Int
-    ) {
+        gpuId: Int,
+        deviceName: String?,
+        vulkanAttempted: Boolean,
+        cpuReason: String?
+    ): InferenceRunStats {
         currentCoroutineContext().ensureActive()
         val inputStream = context.contentResolver.openInputStream(request.source)
             ?: throw IllegalStateException("无法打开所选图片。")
@@ -256,6 +385,8 @@ class NcnnImageProcessingEngine(private val context: Context) : ImageProcessingE
             )
             val finalBitmap = Bitmap.createBitmap(outputWidth, outputHeight, Bitmap.Config.ARGB_8888)
             outputBitmap = finalBitmap
+            var completedTileCount = 0
+            var totalTileInferenceNanos = 0L
             finalBitmap.eraseColor(android.graphics.Color.BLACK)
             val options = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
 
@@ -287,11 +418,25 @@ class NcnnImageProcessingEngine(private val context: Context) : ImageProcessingE
                     rgb[rgbOffset++] = (pixel and 0xff).toByte()
                 }
 
+                val tileInferenceStarted = SystemClock.elapsedRealtimeNanos()
                 val modelOutput = try {
                     NcnnNative.nativeProcessTile(session, rgb, inputWidth, inputHeight)
                 } catch (error: UnsatisfiedLinkError) {
                     throw NativeBackendException("NCNN 分块推理 JNI 接口不可用：${error.message ?: "未知错误"}")
                 } ?: throw NativeBackendException("模型推理失败（第 ${index + 1} 块）。")
+                totalTileInferenceNanos += (SystemClock.elapsedRealtimeNanos() - tileInferenceStarted).coerceAtLeast(0L)
+                completedTileCount++
+                if (completedTileCount == 1) {
+                    request.onInferenceStatus(
+                        InferenceStatus(
+                            backend = if (useVulkan) InferenceBackend.VULKAN else InferenceBackend.CPU,
+                            deviceName = if (useVulkan) deviceName else null,
+                            active = true,
+                            vulkanAttempted = vulkanAttempted,
+                            cpuReason = cpuReason
+                        )
+                    )
+                }
                 val modelWidth = inputWidth * MODEL_SCALE
                 val modelHeight = inputHeight * MODEL_SCALE
                 val expectedBytes = modelWidth.toLong() * modelHeight.toLong() * 3L
@@ -361,6 +506,10 @@ class NcnnImageProcessingEngine(private val context: Context) : ImageProcessingE
                 }
                 stream.flush()
             }
+            return InferenceRunStats(
+                tileCount = completedTileCount,
+                totalTileInferenceNanos = totalTileInferenceNanos
+            )
         } finally {
             if (session != 0L) runCatching { NcnnNative.nativeDestroySession(session) }
             outputBitmap?.recycle()
