@@ -1,10 +1,14 @@
 package com.claritylab.app
 
+import android.app.ActivityManager
 import android.content.ContentResolver
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -14,7 +18,12 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.rememberTransformableState
+import androidx.compose.foundation.gestures.transformable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,26 +44,28 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.ImageSearch
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PhotoLibrary
-import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.ZoomIn
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -73,24 +84,37 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.claritylab.app.data.ImageCategory
 import com.claritylab.app.data.ModelCatalog
 import com.claritylab.app.data.ModelSpec
+import com.claritylab.app.engine.DeviceResourcePolicy
 import com.claritylab.app.engine.EngineResult
 import com.claritylab.app.engine.ImageProcessingRequest
 import com.claritylab.app.engine.NcnnImageProcessingEngine
+import com.claritylab.app.engine.TileExecutionPolicy
 import com.claritylab.app.util.CacheSessionManager
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
+
+private const val MAX_BATCH_IMAGES = 20
 
 class MainActivity : ComponentActivity() {
     private lateinit var cacheSessionManager: CacheSessionManager
@@ -99,33 +123,32 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         cacheSessionManager = CacheSessionManager(applicationContext)
         cacheSessionManager.prepareFreshSession()
-
-        setContent {
-            ClarityLabTheme {
-                ClarityLabApp()
-            }
-        }
+        setContent { ClarityLabTheme { ClarityLabApp() } }
     }
 
     override fun onDestroy() {
-        if (::cacheSessionManager.isInitialized && isFinishing) {
-            cacheSessionManager.clearSession()
-        }
+        if (::cacheSessionManager.isInitialized && isFinishing) cacheSessionManager.clearSession()
         super.onDestroy()
     }
 }
 
-private enum class SettingsSheet {
-    CATEGORY,
-    MODELS,
-    OUTPUT,
-    ADVANCED
+private enum class SettingsSheet { CATEGORY, MODELS, OUTPUT }
+private enum class AppPage { HOME, PROCESSING, RESULT, VIEWER }
+
+private enum class DenoisePreset(val title: String, val normalizedValue: Float) {
+    OFF("关闭", 0f),
+    LIGHT("轻度", 0.25f),
+    STANDARD("标准", 0.5f),
+    STRONG("强力", 1f)
 }
 
-private enum class AppPage {
-    HOME,
-    PROCESSING,
-    RESULT
+private enum class BatchStatus(val title: String) {
+    QUEUED("等待中"),
+    PROCESSING("处理中"),
+    COMPLETED("已完成"),
+    FAILED("处理失败"),
+    BLOCKED("暂不可处理"),
+    CANCELLED("已取消")
 }
 
 private data class ImageInfo(
@@ -138,9 +161,13 @@ private data class ImageInfo(
     fun expectedResolution(scale: Int): String = "${width * scale} × ${height * scale}"
 }
 
-private data class PreviewData(
-    val bitmap: Bitmap?,
-    val info: ImageInfo?
+private data class PreviewData(val bitmap: Bitmap?, val info: ImageInfo?)
+private data class PickedImage(val uri: Uri, val info: ImageInfo, val thumbnail: Bitmap?)
+private data class BatchTask(
+    val image: PickedImage,
+    val status: BatchStatus = BatchStatus.QUEUED,
+    val message: String? = null,
+    val outputUris: List<Uri> = emptyList()
 )
 
 @Composable
@@ -168,150 +195,303 @@ private fun ClarityLabApp() {
     val snackbarHostState = remember { androidx.compose.material3.SnackbarHostState() }
 
     var selectedCategory by remember { mutableStateOf(ImageCategory.ANIME) }
-    var selectedUri by remember { mutableStateOf<Uri?>(null) }
+    val selectedImages = remember { mutableStateListOf<PickedImage>() }
+    var currentUri by remember { mutableStateOf<Uri?>(null) }
     var previewBitmap by remember { mutableStateOf<Bitmap?>(null) }
-    var imageInfo by remember { mutableStateOf<ImageInfo?>(null) }
+    var viewerBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var previewLoading by remember { mutableStateOf(false) }
+    var viewerLoading by remember { mutableStateOf(false) }
     var scale by remember { mutableIntStateOf(4) }
-    var denoiseStrength by remember { mutableFloatStateOf(0.35f) }
+    var denoisePreset by remember { mutableStateOf(DenoisePreset.STANDARD) }
     var activeSheet by remember { mutableStateOf<SettingsSheet?>(null) }
     var page by remember { mutableStateOf(AppPage.HOME) }
-    var processingMessage by remember { mutableStateOf("正在检查本地模型…") }
     var dialogMessage by remember { mutableStateOf<String?>(null) }
-    var resultUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
     val selectedModels = remember { mutableStateListOf("realesrgan_anime") }
 
-    val imagePicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        selectedUri = uri
+    val batchTasks = remember { mutableStateListOf<BatchTask>() }
+    var batchJob by remember { mutableStateOf<Job?>(null) }
+    var isBatchPaused by remember { mutableStateOf(false) }
+    var cancelAfterCurrent by remember { mutableStateOf(false) }
+    var resumeSignal by remember {
+        mutableStateOf(CompletableDeferred<Unit>().also { it.complete(Unit) })
+    }
+    var batchPolicy by remember { mutableStateOf(TileExecutionPolicy.default()) }
+    var batchSummary by remember { mutableStateOf("") }
+
+    fun loadCurrentPreview(uri: Uri?) {
+        currentUri = uri
         previewBitmap = null
-        imageInfo = null
-        if (uri != null) {
-            previewLoading = true
-            scope.launch {
-                val result = withContext(Dispatchers.IO) {
-                    loadDownsampledPreview(context.contentResolver, uri)
-                }
+        if (uri == null) {
+            previewLoading = false
+            return
+        }
+        previewLoading = true
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                loadDownsampledPreview(context.contentResolver, uri, maxPreviewSide = 1500)
+            }
+            if (currentUri == uri) {
                 previewBitmap = result.bitmap
-                imageInfo = result.info
                 previewLoading = false
-                if (result.bitmap == null || result.info == null) {
-                    selectedUri = null
-                    snackbarHostState.showSnackbar("无法读取这张图片，请尝试选择其他图片。")
-                }
+                if (result.bitmap == null) snackbarHostState.showSnackbar("无法读取这张图片，请尝试重新选择。")
             }
         }
     }
 
-    BackHandler(enabled = page != AppPage.HOME || activeSheet != null) {
-        if (activeSheet != null) activeSheet = null else page = AppPage.HOME
+    val imagePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = MAX_BATCH_IMAGES)
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            scope.launch {
+                val known = selectedImages.map { it.uri.toString() }.toSet()
+                val newUris = uris.distinctBy { it.toString() }.filterNot { it.toString() in known }
+                val capacity = (MAX_BATCH_IMAGES - selectedImages.size).coerceAtLeast(0)
+                val accepted = newUris.take(capacity)
+                val loaded = withContext(Dispatchers.IO) {
+                    accepted.mapNotNull { uri ->
+                        val thumb = loadDownsampledPreview(context.contentResolver, uri, maxPreviewSide = 240)
+                        val info = thumb.info
+                        if (info == null) null else PickedImage(uri, info, thumb.bitmap)
+                    }
+                }
+                val wasEmpty = selectedImages.isEmpty()
+                selectedImages.addAll(loaded)
+                if (wasEmpty && loaded.isNotEmpty()) loadCurrentPreview(loaded.first().uri)
+                if (newUris.size > accepted.size) {
+                    snackbarHostState.showSnackbar("一次最多保留 $MAX_BATCH_IMAGES 张图片。")
+                }
+                if (loaded.size < accepted.size) snackbarHostState.showSnackbar("有图片无法读取，已跳过。")
+            }
+        }
+    }
+
+    fun openViewer() {
+        val uri = currentUri ?: return
+        page = AppPage.VIEWER
+        viewerBitmap = previewBitmap
+        viewerLoading = true
+        scope.launch {
+            val largePreview = withContext(Dispatchers.IO) {
+                loadDownsampledPreview(context.contentResolver, uri, maxPreviewSide = 3200)
+            }
+            if (currentUri == uri) viewerBitmap = largePreview.bitmap ?: previewBitmap
+            viewerLoading = false
+        }
+    }
+
+    fun removeImage(index: Int) {
+        if (index !in selectedImages.indices) return
+        val removedUri = selectedImages.removeAt(index).uri
+        if (removedUri == currentUri) {
+            val next = selectedImages.getOrNull(index.coerceAtMost(selectedImages.lastIndex))
+                ?: selectedImages.lastOrNull()
+            loadCurrentPreview(next?.uri)
+        }
+    }
+
+    fun clearBatchSelection() {
+        selectedImages.clear()
+        loadCurrentPreview(null)
+    }
+
+    fun updateTask(index: Int, task: BatchTask) {
+        if (index in batchTasks.indices) batchTasks[index] = task
+    }
+
+    fun startBatch() {
+        if (selectedImages.isEmpty()) {
+            scope.launch { snackbarHostState.showSnackbar("请先选择图片。") }
+            return
+        }
+        if (selectedModels.isEmpty()) {
+            scope.launch { snackbarHostState.showSnackbar("请至少选择一个 AI 模型。") }
+            return
+        }
+        batchJob?.cancel()
+        batchTasks.clear()
+        batchTasks.addAll(selectedImages.map { BatchTask(it) })
+        isBatchPaused = false
+        cancelAfterCurrent = false
+        resumeSignal = CompletableDeferred<Unit>().also { it.complete(Unit) }
+        batchPolicy = DeviceResourcePolicy.current(context)
+        batchSummary = "正在准备批量任务。"
+        page = AppPage.PROCESSING
+
+        val modelIds = selectedModels.toList()
+        val category = selectedCategory
+        val outputScale = scale
+        val denoise = denoisePreset.normalizedValue
+        batchJob = scope.launch {
+            var blocked = false
+            for (index in batchTasks.indices) {
+                if (cancelAfterCurrent) {
+                    for (pending in index until batchTasks.size) {
+                        val task = batchTasks[pending]
+                        if (task.status == BatchStatus.QUEUED) {
+                            updateTask(pending, task.copy(status = BatchStatus.CANCELLED, message = "用户取消了剩余任务。"))
+                        }
+                    }
+                    break
+                }
+                if (isBatchPaused) resumeSignal.await()
+                if (cancelAfterCurrent) continue
+
+                val task = batchTasks[index]
+                // Recheck system thermal/memory pressure between images. The native tile loop
+                // will also recheck after each tile once NCNN/Vulkan inference is integrated.
+                val livePolicy = DeviceResourcePolicy.current(context)
+                batchPolicy = livePolicy
+                updateTask(index, task.copy(status = BatchStatus.PROCESSING, message = "正在处理当前图片。"))
+                val result = try {
+                    withContext(Dispatchers.Default) {
+                        engine.process(
+                            ImageProcessingRequest(
+                                source = task.image.uri,
+                                category = category,
+                                modelIds = modelIds,
+                                scale = outputScale,
+                                denoiseStrength = denoise,
+                                tileSize = livePolicy.tileCoreSize,
+                                tileOverlap = livePolicy.tileOverlap,
+                                maxConcurrentTiles = livePolicy.maxConcurrentTiles,
+                                yieldBetweenTiles = livePolicy.yieldBetweenTiles
+                            )
+                        )
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    EngineResult.Failure(error.message ?: "处理时发生未知错误。")
+                }
+                when (result) {
+                    is EngineResult.Success -> updateTask(
+                        index,
+                        task.copy(status = BatchStatus.COMPLETED, message = "处理完成。", outputUris = result.outputUris)
+                    )
+                    is EngineResult.Failure -> updateTask(
+                        index,
+                        task.copy(status = BatchStatus.FAILED, message = result.reason)
+                    )
+                    is EngineResult.Unavailable -> {
+                        updateTask(index, task.copy(status = BatchStatus.BLOCKED, message = result.reason))
+                        for (pending in index + 1 until batchTasks.size) {
+                            val stopStatus = if (cancelAfterCurrent) BatchStatus.CANCELLED else BatchStatus.BLOCKED
+                            val stopMessage = if (cancelAfterCurrent) "用户取消了剩余任务。" else "推理环境不可用，未启动此图片。"
+                            updateTask(pending, batchTasks[pending].copy(status = stopStatus, message = stopMessage))
+                        }
+                        blocked = !cancelAfterCurrent
+                        break
+                    }
+                }
+            }
+            batchSummary = when {
+                blocked -> "当前设备尚未具备可用的 AI 推理模块，本批次已安全停止。"
+                cancelAfterCurrent -> "已停止后续图片任务。"
+                else -> "批量任务已执行完毕。"
+            }
+            page = AppPage.RESULT
+            batchJob = null
+        }
+    }
+
+    BackHandler(enabled = activeSheet != null || page == AppPage.VIEWER || page == AppPage.RESULT) {
+        when {
+            activeSheet != null -> activeSheet = null
+            page == AppPage.VIEWER -> {
+                page = AppPage.HOME
+                viewerBitmap = null
+                viewerLoading = false
+            }
+            page == AppPage.RESULT -> page = AppPage.HOME
+        }
     }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            TopAppBar(
-                title = {
-                    Text("ClarityLab", fontWeight = FontWeight.Bold)
-                },
-                actions = {
-                    AssistChip(
-                        onClick = {
-                            dialogMessage = "纯本地运行：图片处理目标为在本机完成，不上传图片，也不依赖服务器。当前版本仍在接入真实 AI 推理引擎。"
-                        },
-                        label = { Text("纯本地") },
-                        leadingIcon = {
-                            androidx.compose.material3.Icon(
-                                Icons.Rounded.Lock,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        },
-                        modifier = Modifier.padding(end = 8.dp)
-                    )
-                }
-            )
+            if (page != AppPage.VIEWER) {
+                TopAppBar(
+                    title = { Text("ClarityLab", fontWeight = FontWeight.Bold) },
+                    actions = {
+                        AssistChip(
+                            onClick = {
+                                dialogMessage = "ClarityLab 以本地处理为目标，不上传图片，也不依赖服务器。当前版本已完成批量任务界面和资源调度基础，真实 NCNN/Vulkan 推理仍在开发中。"
+                            },
+                            label = { Text("纯本地") },
+                            leadingIcon = {
+                                androidx.compose.material3.Icon(Icons.Rounded.Lock, null, Modifier.size(16.dp))
+                            },
+                            modifier = Modifier.padding(end = 8.dp)
+                        )
+                    }
+                )
+            }
         },
         snackbarHost = { androidx.compose.material3.SnackbarHost(snackbarHostState) }
     ) { innerPadding ->
         when (page) {
             AppPage.HOME -> HomePage(
                 modifier = Modifier.padding(innerPadding),
+                images = selectedImages,
+                currentUri = currentUri,
                 previewBitmap = previewBitmap,
-                imageInfo = imageInfo,
                 previewLoading = previewLoading,
+                scale = scale,
                 selectedCategory = selectedCategory,
                 selectedModels = selectedModels.mapNotNull { id -> ModelCatalog.all.find { it.id == id } },
-                scale = scale,
-                denoiseStrength = denoiseStrength,
-                onPickImage = {
-                    imagePicker.launch(
-                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                    )
-                },
-                onRemoveImage = {
-                    selectedUri = null
-                    previewBitmap = null
-                    imageInfo = null
-                },
-                onOpenSheet = { activeSheet = it },
-                onStartProcessing = {
-                    val uri = selectedUri
-                    if (uri == null) {
-                        scope.launch { snackbarHostState.showSnackbar("请先选择一张图片。") }
-                    } else if (selectedModels.isEmpty()) {
-                        scope.launch { snackbarHostState.showSnackbar("请至少选择一个 AI 模型。") }
+                denoisePreset = denoisePreset,
+                onPickImages = {
+                    if (selectedImages.size >= MAX_BATCH_IMAGES) {
+                        scope.launch { snackbarHostState.showSnackbar("已达到 $MAX_BATCH_IMAGES 张图片上限。") }
                     } else {
-                        page = AppPage.PROCESSING
-                        processingMessage = "正在检查本地模型与推理环境…"
-                        scope.launch {
-                            when (val result = engine.process(
-                                ImageProcessingRequest(
-                                    source = uri,
-                                    category = selectedCategory,
-                                    modelIds = selectedModels.toList(),
-                                    scale = scale,
-                                    denoiseStrength = denoiseStrength,
-                                    tileSize = 256,
-                                    tileOverlap = 16
-                                )
-                            )) {
-                                is EngineResult.Success -> {
-                                    resultUris = result.outputUris
-                                    page = AppPage.RESULT
-                                }
-                                is EngineResult.Unavailable -> {
-                                    page = AppPage.HOME
-                                    dialogMessage = result.reason
-                                }
-                                is EngineResult.Failure -> {
-                                    page = AppPage.HOME
-                                    dialogMessage = "处理失败：${result.reason}"
-                                }
-                            }
-                        }
+                        imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                     }
-                }
+                },
+                onSelectImage = { image -> loadCurrentPreview(image.uri) },
+                onRemoveImage = ::removeImage,
+                onClearImages = ::clearBatchSelection,
+                onOpenViewer = ::openViewer,
+                onOpenSheet = { activeSheet = it },
+                onStartProcessing = ::startBatch
             )
-            AppPage.PROCESSING -> ProcessingPage(
+            AppPage.PROCESSING -> BatchProcessingPage(
                 modifier = Modifier.padding(innerPadding),
-                message = processingMessage,
+                tasks = batchTasks,
+                isPaused = isBatchPaused,
+                policy = batchPolicy,
+                onPause = {
+                    if (!isBatchPaused) {
+                        resumeSignal = CompletableDeferred()
+                        isBatchPaused = true
+                    }
+                },
+                onResume = {
+                    isBatchPaused = false
+                    resumeSignal.complete(Unit)
+                },
                 onCancel = {
-                    page = AppPage.HOME
-                    processingMessage = "已取消当前操作。"
+                    cancelAfterCurrent = true
+                    isBatchPaused = false
+                    resumeSignal.complete(Unit)
+                    if (batchJob == null) page = AppPage.RESULT
                 }
             )
-            AppPage.RESULT -> ResultPage(
+            AppPage.RESULT -> BatchResultPage(
                 modifier = Modifier.padding(innerPadding),
-                originalBitmap = previewBitmap,
-                originalInfo = imageInfo,
-                outputUris = resultUris,
-                selectedModels = selectedModels.toList(),
-                onBack = { page = AppPage.HOME },
-                onSave = {
-                    dialogMessage = "相册保存接口将在真实 AI 推理与结果文件输出接入后启用。当前版本不会伪造保存成功状态。"
-                }
+                tasks = batchTasks,
+                summary = batchSummary,
+                onBack = { page = AppPage.HOME }
+            )
+            AppPage.VIEWER -> FullScreenImageViewer(
+                bitmap = viewerBitmap ?: previewBitmap,
+                loading = viewerLoading,
+                info = selectedImages.firstOrNull { it.uri == currentUri }?.info,
+                onClose = {
+                    page = AppPage.HOME
+                    viewerBitmap = null
+                    viewerLoading = false
+                },
+                modifier = Modifier.fillMaxSize()
             )
         }
     }
@@ -335,31 +515,23 @@ private fun ClarityLabApp() {
                             selectedModels.clear()
                             ModelCatalog.recommendedFirst(category).firstOrNull()?.let { selectedModels.add(it.id) }
                         }
-                    },
-                    onDone = { activeSheet = null }
+                        activeSheet = null
+                    }
                 )
                 SettingsSheet.MODELS -> ModelSettingsSheet(
                     category = selectedCategory,
                     selectedIds = selectedModels.toSet(),
                     onToggle = { id ->
-                        if (id in selectedModels) {
-                            selectedModels.remove(id)
-                        } else if (selectedModels.size < 3) {
-                            selectedModels.add(id)
-                        } else {
-                            scope.launch { snackbarHostState.showSnackbar("最多同时选择 3 个模型。") }
-                        }
-                    },
-                    onDone = { activeSheet = null }
+                        if (id in selectedModels) selectedModels.remove(id)
+                        else if (selectedModels.size < 3) selectedModels.add(id)
+                    }
                 )
                 SettingsSheet.OUTPUT -> OutputSettingsSheet(
                     scale = scale,
-                    denoiseStrength = denoiseStrength,
+                    denoisePreset = denoisePreset,
                     onScaleChange = { scale = it },
-                    onDenoiseChange = { denoiseStrength = it },
-                    onDone = { activeSheet = null }
+                    onDenoiseChange = { denoisePreset = it }
                 )
-                SettingsSheet.ADVANCED -> AdvancedSettingsSheet(onDone = { activeSheet = null })
                 null -> Unit
             }
         }
@@ -368,9 +540,7 @@ private fun ClarityLabApp() {
     if (dialogMessage != null) {
         AlertDialog(
             onDismissRequest = { dialogMessage = null },
-            confirmButton = {
-                Button(onClick = { dialogMessage = null }) { Text("知道了") }
-            },
+            confirmButton = { Button(onClick = { dialogMessage = null }) { Text("知道了") } },
             title = { Text("ClarityLab") },
             text = { Text(dialogMessage.orEmpty()) }
         )
@@ -379,37 +549,40 @@ private fun ClarityLabApp() {
 
 @Composable
 private fun HomePage(
-    modifier: Modifier = Modifier,
+    modifier: Modifier,
+    images: List<PickedImage>,
+    currentUri: Uri?,
     previewBitmap: Bitmap?,
-    imageInfo: ImageInfo?,
     previewLoading: Boolean,
+    scale: Int,
     selectedCategory: ImageCategory,
     selectedModels: List<ModelSpec>,
-    scale: Int,
-    denoiseStrength: Float,
-    onPickImage: () -> Unit,
-    onRemoveImage: () -> Unit,
+    denoisePreset: DenoisePreset,
+    onPickImages: () -> Unit,
+    onSelectImage: (PickedImage) -> Unit,
+    onRemoveImage: (Int) -> Unit,
+    onClearImages: () -> Unit,
+    onOpenViewer: () -> Unit,
     onOpenSheet: (SettingsSheet) -> Unit,
     onStartProcessing: () -> Unit
 ) {
     Column(
-        modifier = modifier
-            .fillMaxSize()
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+        modifier = modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 9.dp),
         verticalArrangement = Arrangement.spacedBy(9.dp)
     ) {
         ImagePreviewPanel(
+            images = images,
+            currentUri = currentUri,
             bitmap = previewBitmap,
-            imageInfo = imageInfo,
             loading = previewLoading,
             scale = scale,
-            onPick = onPickImage,
+            onPick = onPickImages,
+            onSelect = onSelectImage,
             onRemove = onRemoveImage,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(260.dp)
+            onClear = onClearImages,
+            onOpenViewer = onOpenViewer,
+            modifier = Modifier.fillMaxWidth().height(310.dp)
         )
-
         SettingSummaryCard(
             title = "图片类型",
             value = selectedCategory.title,
@@ -423,47 +596,42 @@ private fun HomePage(
                 1 -> selectedModels.first().name
                 else -> "已选择 ${selectedModels.size} 个模型"
             },
-            description = if (selectedModels.size > 1) {
-                selectedModels.joinToString("、") { it.name }
-            } else {
-                selectedModels.firstOrNull()?.tags?.joinToString(" · ") ?: "最多选择 3 个模型进行效果对比"
-            },
+            description = selectedModels.joinToString("、") { it.name }.ifBlank { "最多选择 3 个模型进行效果对比" },
             onClick = { onOpenSheet(SettingsSheet.MODELS) }
         )
         SettingSummaryCard(
             title = "输出设置",
-            value = "${scale}× 放大 · 降噪 ${(denoiseStrength * 100).toInt()}%",
-            description = imageInfo?.let { "预计输出 ${it.expectedResolution(scale)}" } ?: "放大倍率与降噪偏好",
+            value = "${scale}× 放大 · ${denoisePreset.title}降噪",
+            description = images.firstOrNull { it.uri == currentUri }?.info?.let {
+                "单张预计输出 ${it.expectedResolution(scale)}"
+            } ?: "放大倍率与降噪档位",
             onClick = { onOpenSheet(SettingsSheet.OUTPUT) }
         )
-        SettingSummaryCard(
-            title = "高级设置",
-            value = "智能分块 · 自动资源管理",
-            description = "分块核心区域 256 px · 上下文重叠 16 px（规划参数）",
-            onClick = { onOpenSheet(SettingsSheet.ADVANCED) }
-        )
-
         Button(
             onClick = onStartProcessing,
-            enabled = previewBitmap != null && !previewLoading && selectedModels.isNotEmpty(),
+            enabled = images.isNotEmpty() && !previewLoading && selectedModels.isNotEmpty(),
             modifier = Modifier.fillMaxWidth().height(54.dp),
             shape = RoundedCornerShape(18.dp)
         ) {
-            androidx.compose.material3.Icon(Icons.Rounded.AutoAwesome, contentDescription = null)
+            androidx.compose.material3.Icon(Icons.Rounded.AutoAwesome, null)
             Spacer(Modifier.width(9.dp))
-            Text("开始图片增强", fontWeight = FontWeight.Bold)
+            Text(if (images.size > 1) "开始批量增强（${images.size} 张）" else "开始图片增强", fontWeight = FontWeight.Bold)
         }
     }
 }
 
 @Composable
 private fun ImagePreviewPanel(
+    images: List<PickedImage>,
+    currentUri: Uri?,
     bitmap: Bitmap?,
-    imageInfo: ImageInfo?,
     loading: Boolean,
     scale: Int,
     onPick: () -> Unit,
-    onRemove: () -> Unit,
+    onSelect: (PickedImage) -> Unit,
+    onRemove: (Int) -> Unit,
+    onClear: () -> Unit,
+    onOpenViewer: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Card(
@@ -471,72 +639,121 @@ private fun ImagePreviewPanel(
         shape = RoundedCornerShape(22.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
     ) {
-        if (bitmap == null) {
+        Column(modifier = Modifier.fillMaxSize().padding(10.dp)) {
             Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(12.dp)
-                    .clip(RoundedCornerShape(17.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant)
-                    .clickable(enabled = !loading, onClick = onPick),
+                modifier = Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(17.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
                 contentAlignment = Alignment.Center
             ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    androidx.compose.material3.Icon(
-                        if (loading) Icons.Rounded.ImageSearch else Icons.Rounded.PhotoLibrary,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(42.dp)
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    Text(if (loading) "正在读取图片…" else "选择一张图片", fontWeight = FontWeight.Bold)
-                    Text(
-                        if (loading) "请稍候" else "点击从手机相册导入",
-                        color = MaterialTheme.colorScheme.secondary,
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                }
-            }
-        } else {
-            Column(modifier = Modifier.fillMaxSize().padding(12.dp)) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant),
-                    contentAlignment = Alignment.Center
-                ) {
+                if (bitmap != null) {
                     Image(
                         bitmap = bitmap.asImageBitmap(),
-                        contentDescription = "待增强图片",
-                        modifier = Modifier.fillMaxSize(),
+                        contentDescription = null,
+                        modifier = Modifier.fillMaxSize().blur(26.dp),
+                        contentScale = ContentScale.Crop
+                    )
+                    Box(Modifier.fillMaxSize().background(Color.White.copy(alpha = 0.22f)))
+                    Image(
+                        bitmap = bitmap.asImageBitmap(),
+                        contentDescription = "点击全屏查看图片",
+                        modifier = Modifier.fillMaxSize().clickable(onClick = onOpenViewer),
                         contentScale = ContentScale.Fit
                     )
-                    Surface(
-                        modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
-                        shape = CircleShape,
-                        color = Color.Black.copy(alpha = 0.58f),
-                        contentColor = Color.White
+                    Row(
+                        modifier = Modifier.align(Alignment.TopEnd).padding(7.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
-                        TextButton(onClick = onPick, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
-                            Text("更换图片", color = Color.White)
+                        TextButton(onClick = onOpenViewer, contentPadding = PaddingValues(horizontal = 9.dp, vertical = 3.dp)) {
+                            androidx.compose.material3.Icon(Icons.Rounded.Fullscreen, null, modifier = Modifier.size(17.dp))
+                            Spacer(Modifier.width(3.dp))
+                            Text("全屏查看")
                         }
                     }
+                } else {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        if (loading) CircularProgressIndicator() else androidx.compose.material3.Icon(
+                            Icons.Rounded.PhotoLibrary,
+                            null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(42.dp)
+                        )
+                        Spacer(Modifier.height(9.dp))
+                        Text(if (loading) "正在读取图片…" else "选择图片或批量导入", fontWeight = FontWeight.Bold)
+                        Text("一次最多选择 $MAX_BATCH_IMAGES 张", color = MaterialTheme.colorScheme.secondary, style = MaterialTheme.typography.bodySmall)
+                        Spacer(Modifier.height(10.dp))
+                        Button(onClick = onPick, enabled = !loading) { Text("从相册选择") }
+                    }
                 }
-                Spacer(Modifier.height(8.dp))
+            }
+
+            if (images.isNotEmpty()) {
+                val current = images.firstOrNull { it.uri == currentUri }
+                Spacer(Modifier.height(7.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(imageInfo?.resolution ?: "图片已选择", fontWeight = FontWeight.SemiBold)
+                        Text(current?.info?.resolution ?: "已选择 ${images.size} 张", fontWeight = FontWeight.SemiBold)
                         Text(
-                            imageInfo?.let { "${it.mimeType} · ${formatFileSize(it.sizeBytes)} · 预计 ${it.expectedResolution(scale)}" } ?: "已导入图片",
+                            current?.info?.let { "${it.mimeType} · ${formatFileSize(it.sizeBytes)} · 预计 ${it.expectedResolution(scale)}" }
+                                ?: "已选 ${images.size} 张图片",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.secondary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    TextButton(onClick = onRemove) { Text("移除") }
+                    TextButton(onClick = {
+                        val index = images.indexOfFirst { it.uri == currentUri }
+                        if (index >= 0) onRemove(index)
+                    }) { Text("移除当前") }
+                    if (images.size > 1) TextButton(onClick = onClear) { Text("清空") }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("已选择 ${images.size} / $MAX_BATCH_IMAGES 张", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
+                    Spacer(Modifier.weight(1f))
+                    TextButton(onClick = onPick) { Text("继续添加") }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    images.forEachIndexed { index, image ->
+                        Box(
+                            modifier = Modifier.size(48.dp).clip(RoundedCornerShape(9.dp))
+                                .border(
+                                    width = if (image.uri == currentUri) 2.dp else 1.dp,
+                                    color = if (image.uri == currentUri) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                                    shape = RoundedCornerShape(9.dp)
+                                )
+                                .clickable { onSelect(image) },
+                            contentAlignment = Alignment.BottomStart
+                        ) {
+                            image.thumbnail?.let {
+                                Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                            }
+                            Surface(color = Color.Black.copy(alpha = 0.58f), shape = RoundedCornerShape(topEnd = 6.dp)) {
+                                Text("${index + 1}", color = Color.White, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))
+                            }
+                            Surface(
+                                modifier = Modifier.align(Alignment.TopEnd).size(18.dp).clickable { onRemove(index) },
+                                color = Color.Black.copy(alpha = 0.68f),
+                                shape = CircleShape
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    androidx.compose.material3.Icon(Icons.Rounded.Close, "移除图片", tint = Color.White, modifier = Modifier.size(12.dp))
+                                }
+                            }
+                        }
+                    }
+                    Surface(
+                        modifier = Modifier.size(48.dp).clickable(onClick = onPick),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(9.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            androidx.compose.material3.Icon(Icons.Rounded.Add, "继续添加", tint = MaterialTheme.colorScheme.primary)
+                        }
+                    }
                 }
             }
         }
@@ -544,12 +761,7 @@ private fun ImagePreviewPanel(
 }
 
 @Composable
-private fun SettingSummaryCard(
-    title: String,
-    value: String,
-    description: String,
-    onClick: () -> Unit
-) {
+private fun SettingSummaryCard(title: String, value: String, description: String, onClick: () -> Unit) {
     Card(
         onClick = onClick,
         modifier = Modifier.fillMaxWidth(),
@@ -558,7 +770,7 @@ private fun SettingSummaryCard(
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth().heightIn(min = 62.dp).padding(horizontal = 15.dp, vertical = 9.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(horizontal = 15.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(modifier = Modifier.weight(1f)) {
@@ -581,27 +793,15 @@ private fun SheetHeader(title: String, subtitle: String) {
 }
 
 @Composable
-private fun SheetDoneButton(onDone: () -> Unit, label: String = "确认选择") {
-    Button(onClick = onDone, modifier = Modifier.fillMaxWidth().height(50.dp)) {
-        Text(label, fontWeight = FontWeight.Bold)
-    }
-}
-
-@Composable
-private fun CategorySettingsSheet(
-    selected: ImageCategory,
-    onSelect: (ImageCategory) -> Unit,
-    onDone: () -> Unit
-) {
+private fun CategorySettingsSheet(selected: ImageCategory, onSelect: (ImageCategory) -> Unit) {
     Column(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 22.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(9.dp)
     ) {
-        SheetHeader("选择图片类型", "由你手动指定，ClarityLab 不会自动识别图片内容。")
+        SheetHeader("选择图片类型", "点击后立即生效。ClarityLab 不会自动识别图片内容。")
         ImageCategory.entries.forEach { category ->
             Card(
-                onClick = { onSelect(category) },
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().clickable { onSelect(category) },
                 shape = RoundedCornerShape(15.dp),
                 colors = CardDefaults.cardColors(
                     containerColor = if (selected == category) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface
@@ -621,41 +821,23 @@ private fun CategorySettingsSheet(
                 }
             }
         }
-        Spacer(Modifier.height(3.dp))
-        SheetDoneButton(onDone)
     }
 }
 
 @Composable
-private fun ModelSettingsSheet(
-    category: ImageCategory,
-    selectedIds: Set<String>,
-    onToggle: (String) -> Unit,
-    onDone: () -> Unit
-) {
+private fun ModelSettingsSheet(category: ImageCategory, selectedIds: Set<String>, onToggle: (String) -> Unit) {
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(max = 680.dp)
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp)
-            .padding(bottom = 22.dp)
+        modifier = Modifier.fillMaxWidth().heightIn(max = 680.dp).verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp).padding(bottom = 24.dp)
     ) {
-        SheetHeader("选择 AI 模型", "最多选择 3 个。多模型会依次执行，不会同时占用多份模型显存。")
+        SheetHeader("选择 AI 模型", "可以多选，最多 3 个；多模型将逐个执行。")
         ModelCatalog.recommendedFirst(category).forEach { model ->
-            ModelSelectionCard(
-                model = model,
-                category = category,
-                selected = model.id in selectedIds,
-                onClick = { onToggle(model.id) }
-            )
+            val selected = model.id in selectedIds
+            val enabled = selected || selectedIds.size < 3
+            ModelSelectionCard(model, category, selected, enabled) { onToggle(model.id) }
             Spacer(Modifier.height(9.dp))
         }
-        Surface(
-            color = MaterialTheme.colorScheme.primaryContainer,
-            shape = RoundedCornerShape(13.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
+        Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = RoundedCornerShape(13.dp), modifier = Modifier.fillMaxWidth()) {
             Text(
                 "已选择 ${selectedIds.size} / 3 个模型。模型名称下方会标注适用图片类型。",
                 modifier = Modifier.padding(12.dp),
@@ -663,23 +845,21 @@ private fun ModelSettingsSheet(
                 color = MaterialTheme.colorScheme.onPrimaryContainer
             )
         }
-        Spacer(Modifier.height(14.dp))
-        SheetDoneButton(onDone)
     }
 }
 
-@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun ModelSelectionCard(
     model: ModelSpec,
     category: ImageCategory,
     selected: Boolean,
+    enabled: Boolean,
     onClick: () -> Unit
 ) {
     val recommended = model.isRecommendedFor(category)
+    val contentAlpha = if (enabled) 1f else 0.42f
     Card(
-        onClick = onClick,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().clickable(enabled = enabled, onClick = onClick),
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(
             containerColor = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f) else MaterialTheme.colorScheme.surface
@@ -690,20 +870,15 @@ private fun ModelSelectionCard(
             modifier = Modifier.fillMaxWidth().padding(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Checkbox(checked = selected, onCheckedChange = { onClick() })
+            Checkbox(checked = selected, onCheckedChange = { if (enabled) onClick() }, enabled = enabled)
             Spacer(Modifier.width(7.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(model.name, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f, fill = false))
+                    Text(model.name, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f, fill = false), color = MaterialTheme.colorScheme.onSurface.copy(alpha = contentAlpha))
                     if (recommended) {
                         Spacer(Modifier.width(7.dp))
                         Surface(color = MaterialTheme.colorScheme.primary, shape = CircleShape) {
-                            Text(
-                                "推荐",
-                                color = MaterialTheme.colorScheme.onPrimary,
-                                style = MaterialTheme.typography.labelSmall,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                            )
+                            Text("推荐", color = MaterialTheme.colorScheme.onPrimary, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp))
                         }
                     }
                 }
@@ -716,7 +891,7 @@ private fun ModelSelectionCard(
                     }
                 }
                 Spacer(Modifier.height(5.dp))
-                Text(model.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
+                Text(model.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary.copy(alpha = contentAlpha))
             }
         }
     }
@@ -725,205 +900,188 @@ private fun ModelSelectionCard(
 @Composable
 private fun OutputSettingsSheet(
     scale: Int,
-    denoiseStrength: Float,
+    denoisePreset: DenoisePreset,
     onScaleChange: (Int) -> Unit,
-    onDenoiseChange: (Float) -> Unit,
-    onDone: () -> Unit
+    onDenoiseChange: (DenoisePreset) -> Unit
 ) {
-    Column(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 22.dp)
-    ) {
-        SheetHeader("输出设置", "调整放大倍率和降噪偏好。不同模型实际支持的参数可能不同。")
+    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 24.dp)) {
+        SheetHeader("输出设置", "点击选项立即生效。具体降噪效果取决于所选模型的能力。")
         Text("放大倍率", fontWeight = FontWeight.SemiBold)
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 9.dp, bottom = 20.dp)) {
             listOf(2, 4).forEach { value ->
+                FilterChip(selected = scale == value, onClick = { onScaleChange(value) }, label = { Text("${value}×") })
+            }
+        }
+        Text("降噪强度", fontWeight = FontWeight.SemiBold)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 10.dp)) {
+            DenoisePreset.entries.forEach { preset ->
                 FilterChip(
-                    selected = scale == value,
-                    onClick = { onScaleChange(value) },
-                    label = { Text("${value}×") }
+                    selected = denoisePreset == preset,
+                    onClick = { onDenoiseChange(preset) },
+                    label = { Text(preset.title) }
                 )
             }
         }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("降噪偏好", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-            Text("${(denoiseStrength * 100).toInt()}%", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
-        }
-        Slider(
-            value = denoiseStrength,
-            onValueChange = onDenoiseChange,
-            valueRange = 0f..1f,
-            colors = SliderDefaults.colors()
-        )
+        Spacer(Modifier.height(9.dp))
         Text(
-            "当前滑块只记录用户偏好；具体模型能否接收独立降噪参数，以接入后的模型适配结果为准。",
+            "当前为统一降噪偏好档位；接入真实模型后，会按各模型支持的参数进行映射。不支持独立降噪的模型不会虚报效果。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.secondary
         )
-        Spacer(Modifier.height(18.dp))
-        SheetDoneButton(onDone, "确认设置")
     }
 }
 
 @Composable
-private fun AdvancedSettingsSheet(onDone: () -> Unit) {
-    Column(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 22.dp)
-    ) {
-        SheetHeader("高级设置", "面向大图处理的资源保护策略。默认采用自动方案。")
-        AdvancedInfoCard(
-            title = "智能分块规划",
-            value = "核心区域 256 px · 重叠上下文 16 px",
-            description = "分块坐标与上下文裁切规划已经实现；真实模型推理、分块合成和动态尺寸校准仍在开发中。"
-        )
-        Spacer(Modifier.height(10.dp))
-        AdvancedInfoCard(
-            title = "设备资源管理",
-            value = "单模型顺序执行",
-            description = "计划在 NCNN 接入后增加内存预检、GPU 能力检测、CPU 回退和任务取消。当前不会假装这些推理能力已经可用。"
-        )
-        Spacer(Modifier.height(10.dp))
-        AdvancedInfoCard(
-            title = "临时文件与隐私",
-            value = "无历史记录 · 本地缓存",
-            description = "应用启动时清理上次遗留的会话缓存；正常退出时尽力清理。模型文件与临时文件分开保存。"
-        )
-        Spacer(Modifier.height(18.dp))
-        SheetDoneButton(onDone, "完成")
-    }
-}
-
-@Composable
-private fun AdvancedInfoCard(title: String, value: String, description: String) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(15.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
-    ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            Text(title, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(4.dp))
-            Text(value, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(5.dp))
-            Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
-        }
-    }
-}
-
-@Composable
-private fun ProcessingPage(modifier: Modifier = Modifier, message: String, onCancel: () -> Unit) {
-    Column(
-        modifier = modifier.fillMaxSize().padding(24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
-    ) {
-        androidx.compose.material3.CircularProgressIndicator()
-        Spacer(Modifier.height(18.dp))
-        Text("正在准备图片处理", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(7.dp))
-        Text(message, color = MaterialTheme.colorScheme.secondary)
-        Spacer(Modifier.height(22.dp))
-        OutlinedButton(onClick = onCancel) { Text("返回") }
-    }
-}
-
-@Composable
-private fun ResultPage(
-    modifier: Modifier = Modifier,
-    originalBitmap: Bitmap?,
-    originalInfo: ImageInfo?,
-    outputUris: List<Uri>,
-    selectedModels: List<String>,
-    onBack: () -> Unit,
-    onSave: () -> Unit
+private fun BatchProcessingPage(
+    modifier: Modifier,
+    tasks: List<BatchTask>,
+    isPaused: Boolean,
+    policy: TileExecutionPolicy,
+    onPause: () -> Unit,
+    onResume: () -> Unit,
+    onCancel: () -> Unit
 ) {
-    val context = androidx.compose.ui.platform.LocalContext.current
-    var selectedIndex by remember { mutableIntStateOf(0) }
-    var outputBitmap by remember { mutableStateOf<Bitmap?>(null) }
-    var outputInfo by remember { mutableStateOf<ImageInfo?>(null) }
-    var isLoading by remember { mutableStateOf(false) }
-    val outputUri = outputUris.getOrNull(selectedIndex)
-
-    LaunchedEffect(outputUri) {
-        if (outputUri != null) {
-            isLoading = true
-            val preview = withContext(Dispatchers.IO) {
-                loadDownsampledPreview(context.contentResolver, outputUri)
-            }
-            outputBitmap = preview.bitmap
-            outputInfo = preview.info
-            isLoading = false
+    val terminalCount = tasks.count { it.status in setOf(BatchStatus.COMPLETED, BatchStatus.FAILED, BatchStatus.BLOCKED, BatchStatus.CANCELLED) }
+    val progress = if (tasks.isEmpty()) 0f else terminalCount.toFloat() / tasks.size
+    Column(modifier = modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("批量处理", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        Text("已结束 $terminalCount / ${tasks.size} 张 · 单张顺序执行", color = MaterialTheme.colorScheme.secondary)
+        LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+        Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = RoundedCornerShape(13.dp)) {
+            Text(
+                "资源保护策略：每次只安排一个分块，核心尺寸 ${policy.tileCoreSize}px；暂停会在当前图片结束后生效。",
+                modifier = Modifier.padding(12.dp),
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                style = MaterialTheme.typography.bodySmall
+            )
         }
+        Column(modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            tasks.forEachIndexed { index, task ->
+                BatchTaskRow(index + 1, task)
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(onClick = if (isPaused) onResume else onPause, modifier = Modifier.weight(1f)) {
+                Text(if (isPaused) "继续" else "暂停")
+            }
+            Button(onClick = onCancel, modifier = Modifier.weight(1f)) { Text("取消剩余任务") }
+        }
+        Text("暂停在当前图片处理完成后生效；取消会停止后续图片。", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
     }
+}
 
-    Column(
-        modifier = modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Text("处理结果", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-        Text("可切换不同模型的结果，与原图对照查看。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
-        if (outputUris.size > 1) {
-            Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                outputUris.indices.forEach { index ->
-                    FilterChip(
-                        selected = selectedIndex == index,
-                        onClick = { selectedIndex = index },
-                        label = {
-                            val id = selectedModels.getOrNull(index)
-                            Text(ModelCatalog.all.firstOrNull { it.id == id }?.name ?: "结果 ${index + 1}")
-                        }
-                    )
+@Composable
+private fun BatchResultPage(modifier: Modifier, tasks: List<BatchTask>, summary: String, onBack: () -> Unit) {
+    val completed = tasks.count { it.status == BatchStatus.COMPLETED }
+    val failed = tasks.count { it.status == BatchStatus.FAILED }
+    val blocked = tasks.count { it.status == BatchStatus.BLOCKED }
+    val cancelled = tasks.count { it.status == BatchStatus.CANCELLED }
+    Column(modifier = modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("批量任务结果", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        Text("完成 $completed · 失败 $failed · 暂不可处理 $blocked · 取消 $cancelled", color = MaterialTheme.colorScheme.secondary)
+        Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = RoundedCornerShape(13.dp)) {
+            Text(summary, modifier = Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onPrimaryContainer)
+        }
+        Column(modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            tasks.forEachIndexed { index, task -> BatchTaskRow(index + 1, task) }
+        }
+        Button(onClick = onBack, modifier = Modifier.fillMaxWidth().height(52.dp)) { Text("返回首页") }
+    }
+}
+
+@Composable
+private fun BatchTaskRow(index: Int, task: BatchTask) {
+    Card(shape = RoundedCornerShape(14.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+        Row(modifier = Modifier.fillMaxWidth().padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (task.image.thumbnail != null) {
+                Image(task.image.thumbnail.asImageBitmap(), null, Modifier.size(54.dp).clip(RoundedCornerShape(8.dp)), contentScale = ContentScale.Crop)
+            } else {
+                Box(Modifier.size(54.dp).clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
+                    androidx.compose.material3.Icon(Icons.Rounded.PhotoLibrary, null)
                 }
             }
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text("图片 $index · ${task.image.info.resolution}", fontWeight = FontWeight.SemiBold)
+                Text(task.message ?: task.status.title, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+            Text(task.status.title, style = MaterialTheme.typography.labelSmall, color = when (task.status) {
+                BatchStatus.COMPLETED -> Color(0xFF23834A)
+                BatchStatus.FAILED, BatchStatus.BLOCKED -> MaterialTheme.colorScheme.error
+                else -> MaterialTheme.colorScheme.primary
+            })
         }
-        Row(modifier = Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-            ResultImageCard("原图", originalBitmap, originalInfo?.resolution, Modifier.weight(1f))
-            ResultImageCard("增强结果", outputBitmap, outputInfo?.resolution, Modifier.weight(1f), loading = isLoading)
-        }
-        Button(onClick = onSave, enabled = false, modifier = Modifier.fillMaxWidth().height(52.dp)) {
-            Text("保存到相册（功能接入中）")
-        }
-        OutlinedButton(onClick = onBack, modifier = Modifier.fillMaxWidth()) { Text("返回首页") }
     }
 }
 
 @Composable
-private fun ResultImageCard(
-    title: String,
+private fun FullScreenImageViewer(
     bitmap: Bitmap?,
-    resolution: String?,
-    modifier: Modifier = Modifier,
-    loading: Boolean = false
+    loading: Boolean,
+    info: ImageInfo?,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    Card(modifier = modifier, shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-        Column(modifier = Modifier.fillMaxSize().padding(9.dp)) {
-            Text(title, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(7.dp))
-            Box(
-                modifier = Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(11.dp)).background(MaterialTheme.colorScheme.surfaceVariant),
-                contentAlignment = Alignment.Center
-            ) {
-                when {
-                    loading -> androidx.compose.material3.CircularProgressIndicator()
-                    bitmap != null -> Image(bitmap.asImageBitmap(), contentDescription = title, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
-                    else -> Text("暂无预览", color = MaterialTheme.colorScheme.secondary)
-                }
+    var zoom by remember(bitmap) { mutableFloatStateOf(1f) }
+    var offset by remember(bitmap) { mutableStateOf(Offset.Zero) }
+    val transformState = rememberTransformableState { zoomChange, panChange, _ ->
+        zoom = (zoom * zoomChange).coerceIn(1f, 5f)
+        offset = if (zoom <= 1f) Offset.Zero else offset + panChange
+    }
+    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        Box(modifier = modifier.fillMaxSize().background(Color(0xFF101218))) {
+            if (bitmap != null) {
+                Image(
+                    bitmap = bitmap.asImageBitmap(),
+                    contentDescription = "全屏图片预览",
+                    modifier = Modifier.fillMaxSize()
+                        .pointerInput(bitmap) {
+                            detectTapGestures(onDoubleTap = {
+                                if (zoom > 1f) {
+                                    zoom = 1f
+                                    offset = Offset.Zero
+                                } else {
+                                    zoom = 2.5f
+                                }
+                            })
+                        }
+                        .transformable(transformState)
+                        .graphicsLayer {
+                            scaleX = zoom
+                            scaleY = zoom
+                            translationX = offset.x
+                            translationY = offset.y
+                        },
+                    contentScale = ContentScale.Fit
+                )
+            } else {
+                CircularProgressIndicator(Modifier.align(Alignment.Center), color = Color.White)
             }
-            Spacer(Modifier.height(7.dp))
-            Text(resolution ?: "—", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
+            Row(
+                modifier = Modifier.align(Alignment.TopStart).fillMaxWidth().padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(onClick = onClose) {
+                    androidx.compose.material3.Icon(Icons.Rounded.Close, null, tint = Color.White)
+                    Spacer(Modifier.width(5.dp))
+                    Text("关闭", color = Color.White)
+                }
+                Spacer(Modifier.weight(1f))
+                Text(info?.resolution ?: if (loading) "正在读取高清预览…" else "图片预览", color = Color.White)
+            }
+            Row(
+                modifier = Modifier.align(Alignment.BottomCenter).padding(18.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                androidx.compose.material3.Icon(Icons.Rounded.ZoomIn, null, tint = Color.White)
+                Spacer(Modifier.width(7.dp))
+                Text("双指缩放 · 双击放大/还原", color = Color.White, style = MaterialTheme.typography.bodySmall)
+            }
         }
     }
 }
 
-private fun formatFileSize(bytes: Long?): String {
-    if (bytes == null || bytes < 0L) return "大小未知"
-    return when {
-        bytes >= 1024L * 1024L -> String.format(Locale.getDefault(), "%.1f MB", bytes / (1024.0 * 1024.0))
-        bytes >= 1024L -> String.format(Locale.getDefault(), "%.0f KB", bytes / 1024.0)
-        else -> "$bytes B"
-    }
-}
-
-private fun loadDownsampledPreview(resolver: ContentResolver, uri: Uri): PreviewData {
+private fun loadDownsampledPreview(resolver: ContentResolver, uri: Uri, maxPreviewSide: Int): PreviewData {
     return try {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
@@ -931,11 +1089,8 @@ private fun loadDownsampledPreview(resolver: ContentResolver, uri: Uri): Preview
         val height = bounds.outHeight
         if (width <= 0 || height <= 0) return PreviewData(null, null)
 
-        val maxPreviewSide = 1600
         var sample = 1
-        while (width / sample > maxPreviewSide || height / sample > maxPreviewSide) {
-            sample *= 2
-        }
+        while (width / sample > maxPreviewSide || height / sample > maxPreviewSide) sample *= 2
         val options = BitmapFactory.Options().apply {
             inSampleSize = sample
             inPreferredConfig = Bitmap.Config.ARGB_8888
@@ -947,14 +1102,20 @@ private fun loadDownsampledPreview(resolver: ContentResolver, uri: Uri): Preview
                 if (index >= 0 && !cursor.isNull(index)) cursor.getLong(index) else null
             } else null
         }
-        val info = ImageInfo(
-            width = width,
-            height = height,
-            mimeType = resolver.getType(uri) ?: "image/*",
-            sizeBytes = sizeBytes
+        PreviewData(
+            bitmap,
+            ImageInfo(width, height, resolver.getType(uri) ?: "image/*", sizeBytes)
         )
-        PreviewData(bitmap, info)
     } catch (_: Exception) {
         PreviewData(null, null)
+    }
+}
+
+private fun formatFileSize(bytes: Long?): String {
+    if (bytes == null || bytes < 0L) return "大小未知"
+    return when {
+        bytes >= 1024L * 1024L -> String.format(Locale.getDefault(), "%.1f MB", bytes / (1024.0 * 1024.0))
+        bytes >= 1024L -> String.format(Locale.getDefault(), "%.0f KB", bytes / 1024.0)
+        else -> "$bytes B"
     }
 }

@@ -9,6 +9,10 @@ interface ImageProcessingEngine {
     suspend fun process(request: ImageProcessingRequest): EngineResult
 }
 
+/**
+ * App-to-engine request. `tileSize`, `maxConcurrentTiles` and `yieldBetweenTiles` are
+ * resource-scheduling hints; the current stub does not execute inference yet.
+ */
 data class ImageProcessingRequest(
     val source: Uri,
     val category: ImageCategory,
@@ -16,7 +20,9 @@ data class ImageProcessingRequest(
     val scale: Int,
     val denoiseStrength: Float,
     val tileSize: Int,
-    val tileOverlap: Int
+    val tileOverlap: Int,
+    val maxConcurrentTiles: Int = 1,
+    val yieldBetweenTiles: Boolean = true
 )
 
 sealed interface EngineResult {
