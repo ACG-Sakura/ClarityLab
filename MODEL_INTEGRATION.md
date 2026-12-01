@@ -1,4 +1,4 @@
-# Model integration notes — ClarityLab 0.1.11
+# Model integration notes — ClarityLab 0.1.12
 
 ## Model currently wired into the app
 
@@ -22,7 +22,7 @@
 9. The batch manager proceeds to the next image only after the current image has completed. Pause/cancel takes effect at image boundaries.
 10. A successful save copies the temporary PNG into Android MediaStore under `Pictures/ClarityLab`; only then is the temporary file deleted.
 
-## Backend diagnostics in 0.1.11
+## Backend diagnostics in 0.1.12
 
 - NCNN device types 0 (discrete), 1 (integrated) and 2 (virtual) may use the Vulkan path; type 3 (CPU) is treated as CPU-only and is never labelled GPU acceleration.
 - The processing page reports the selected backend attempt. It changes to “Vulkan GPU 正在推理” only after the first JNI tile call returns a valid non-null result; a Vulkan error changes the status to CPU with its reason.

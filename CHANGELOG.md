@@ -1,3 +1,12 @@
+## 0.1.12 — 2026-12-01
+
+- Bumped Android `versionCode` from 12 to 13 and `versionName` from 0.1.11 to 0.1.12.
+- Added a single result-to-home reset path used by both the result-page button and Android system Back.
+- Returning home now clears the selected input image list, current selection, preview/viewer bitmaps, batch task queue, diagnostics, progress/pause state, and unsaved temporary output files.
+- Added a guard that prevents leaving the result page while MediaStore saving is in progress, avoiding a race with output copying.
+- Saved gallery images and persistent model files are not deleted. Image category, selected model, scale and denoise preferences are preserved.
+- Preview thumbnails and viewer bitmaps are released after the UI frame has switched away from the previous page.
+
 ## 0.1.11 — 2026-12-01
 
 - Bumped Android `versionCode` from 11 to 12 and `versionName` from 0.1.10 to 0.1.11.

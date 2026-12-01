@@ -85,6 +85,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
@@ -231,6 +232,7 @@ private fun ClarityLabApp() {
     var batchPolicy by remember { mutableStateOf(TileExecutionPolicy.default()) }
     var batchSummary by remember { mutableStateOf("") }
     var savingOutputs by remember { mutableStateOf(false) }
+    var isReturningHome by remember { mutableStateOf(false) }
     var saveOutputsMessage by remember { mutableStateOf<String?>(null) }
 
     fun loadCurrentPreview(uri: Uri?) {
@@ -305,8 +307,74 @@ private fun ClarityLabApp() {
     }
 
     fun clearBatchSelection() {
+        val bitmapsToRelease = (selectedImages.mapNotNull { it.thumbnail } + listOfNotNull(previewBitmap)).distinct()
         selectedImages.clear()
         loadCurrentPreview(null)
+        scope.launch {
+            withFrameNanos { }
+            withContext(Dispatchers.IO) {
+                bitmapsToRelease.forEach { bitmap ->
+                    if (!bitmap.isRecycled) bitmap.recycle()
+                }
+            }
+        }
+    }
+
+    /**
+     * Leaving the result page ends the current batch session. This clears only
+     * transient input/preview/task/output state; user settings and images already
+     * saved into MediaStore are deliberately left untouched.
+     */
+    fun returnToHomeAndClearBatch() {
+        if (savingOutputs || isReturningHome) {
+            val message = if (savingOutputs) "正在保存图片，保存完成后再返回首页。" else "正在清理本次任务，请稍候。"
+            scope.launch { snackbarHostState.showSnackbar(message) }
+            return
+        }
+
+        val bitmapsToRelease = buildList {
+            selectedImages.mapNotNullTo(this) { it.thumbnail }
+            batchTasks.mapNotNullTo(this) { it.image.thumbnail }
+            previewBitmap?.let { add(it) }
+            viewerBitmap?.let { add(it) }
+        }.distinct()
+
+        isReturningHome = true
+        scope.launch {
+            // Finish deleting the previous output directory before enabling a new
+            // batch. This avoids a cleanup/new-output race if the user taps Start
+            // immediately after returning to Home.
+            withContext(Dispatchers.IO) {
+                CacheSessionManager(context.applicationContext).clearSession()
+            }
+
+            selectedImages.clear()
+            batchTasks.clear()
+            currentUri = null
+            previewBitmap = null
+            viewerBitmap = null
+            previewLoading = false
+            viewerLoading = false
+            activeSheet = null
+            isBatchPaused = false
+            cancelAfterCurrent = false
+            resumeSignal = CompletableDeferred<Unit>().also { it.complete(Unit) }
+            batchPolicy = TileExecutionPolicy.default()
+            batchSummary = ""
+            saveOutputsMessage = null
+            batchJob = null
+            page = AppPage.HOME
+            isReturningHome = false
+
+            // Wait until the old Home/Result composition is gone before explicitly
+            // recycling bitmaps that may have been referenced by its Image nodes.
+            withFrameNanos { }
+            withContext(Dispatchers.IO) {
+                bitmapsToRelease.forEach { bitmap ->
+                    if (!bitmap.isRecycled) bitmap.recycle()
+                }
+            }
+        }
     }
 
     fun updateTask(index: Int, task: BatchTask) {
@@ -501,7 +569,7 @@ private fun ClarityLabApp() {
                 viewerBitmap = null
                 viewerLoading = false
             }
-            page == AppPage.RESULT -> page = AppPage.HOME
+            page == AppPage.RESULT -> returnToHomeAndClearBatch()
         }
     }
 
@@ -514,7 +582,7 @@ private fun ClarityLabApp() {
                     actions = {
                         AssistChip(
                             onClick = {
-                                dialogMessage = "ClarityLab 在本机完成图片处理，不上传图片。v0.1.10 修复 Real-ESRGAN Anime 模型资源打包；其他模型仍在适配。"
+                                dialogMessage = "ClarityLab 在本机完成图片处理，不上传图片。当前版本 v0.1.12；Real-ESRGAN Anime 已支持 Vulkan/CPU 推理，其他模型仍在适配。"
                             },
                             label = { Text("纯本地") },
                             leadingIcon = {
@@ -580,9 +648,10 @@ private fun ClarityLabApp() {
                 tasks = batchTasks,
                 summary = batchSummary,
                 saving = savingOutputs,
+                returningHome = isReturningHome,
                 saveMessage = saveOutputsMessage,
                 onSaveOutputs = ::saveCompletedOutputs,
-                onBack = { page = AppPage.HOME }
+                onBack = ::returnToHomeAndClearBatch
             )
             AppPage.VIEWER -> FullScreenImageViewer(
                 bitmap = viewerBitmap ?: previewBitmap,
@@ -1091,6 +1160,7 @@ private fun BatchResultPage(
     tasks: List<BatchTask>,
     summary: String,
     saving: Boolean,
+    returningHome: Boolean,
     saveMessage: String?,
     onSaveOutputs: () -> Unit,
     onBack: () -> Unit
@@ -1123,7 +1193,9 @@ private fun BatchResultPage(
                 Text("已保存 $savedCount 张图片到相册。", modifier = Modifier.padding(12.dp), color = MaterialTheme.colorScheme.onPrimaryContainer)
             }
         }
-        Button(onClick = onBack, modifier = Modifier.fillMaxWidth().height(52.dp)) { Text("返回首页") }
+        Button(onClick = onBack, enabled = !saving && !returningHome, modifier = Modifier.fillMaxWidth().height(52.dp)) {
+            Text(if (returningHome) "正在清理本次任务…" else "返回首页")
+        }
     }
 }
 

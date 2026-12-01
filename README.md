@@ -1,17 +1,20 @@
 # ClarityLab Android
 
-**Version:** `0.1.11`  
+**Version:** `0.1.12`  
 **Application ID:** `com.claritylab.app`  
 **Purpose:** Local Android image enhancement; first native model path is Real-ESRGAN x4plus-anime through NCNN.  
 **Target test device:** OnePlus Ace 5 Pro / Android 16 / 16 GB RAM.
 
-## What's new in 0.1.11
+## What's new in 0.1.12
 
-- Advanced Android `versionCode` to `12` and `versionName` to `0.1.11`.
-- Added NCNN Vulkan physical-device name/type reporting through JNI; software Vulkan CPU devices are not labelled as GPU acceleration.
-- Added live processing-page backend status and per-image result diagnostics: Vulkan/CPU path, GPU name, CPU fallback reason, total elapsed time, tile count and average JNI tile-call duration.
-- Vulkan is only marked active after the first native tile call returns successfully. Handled Vulkan failures cause the partial output to be discarded and the whole image to be retried on CPU.
-- Added unit tests for diagnostic/status mapping. No model weights or image-processing algorithm were changed.
+- Advanced Android `versionCode` to `13` and `versionName` to `0.1.12`.
+- Returning from the batch result page to Home (result-page button or Android system Back) now clears the current input selection, thumbnails, current preview/viewer state, batch task queue, progress, diagnostics and unsaved temporary outputs.
+- Temporary files under `cacheDir/claritylab-session` are deleted before Home is re-enabled, preventing cleanup from racing a newly started batch.
+- Images already saved to `Pictures/ClarityLab` and persistent model weights under `filesDir/models` are not touched.
+- The return action is blocked while a MediaStore save is in progress, avoiding a race with output copying.
+- Image type, selected model, scale and denoise preferences are preserved for the next batch.
+- Old preview and thumbnail bitmaps are released after the previous UI composition is gone.
+- No inference algorithm, model weights, Vulkan path or diagnostic semantics were changed.
 
 ## What works in this milestone
 
@@ -30,7 +33,7 @@
 - If Vulkan initialization/device discovery is unavailable, the task runs directly on CPU and reports that reason. If a Vulkan session/tile fails with a handled native error, ClarityLab discards the partial output and restarts that image on CPU.
 - Total elapsed time includes model preparation, decode, tile inference, output composition and PNG encoding. Average per-tile timing measures the full JNI call and data transfer, not only GPU kernel time.
 
-- Real image processing and 4× dimensions were confirmed on the target phone with v0.1.10 (996 × 1280 → 3984 × 5120). The v0.1.11 diagnostic screen still needs a fresh install/build to verify the reported backend and GPU name; an image result alone does not prove Vulkan was used.
+- Real image processing and 4× dimensions were confirmed on the target phone with v0.1.10 (996 × 1280 → 3984 × 5120). The v0.1.12 diagnostic screen still needs a fresh install/build to verify the reported backend and GPU name; an image result alone does not prove Vulkan was used.
 - If Vulkan initialization or a native Vulkan tile fails with a handled backend error, the current image is restarted using NCNN CPU inference and the reason is included in the result diagnostics. A system kill, driver-level process crash or device reset cannot be guaranteed to recover automatically.
 - Only `arm64-v8a` is packaged in this development build, matching the target phone. x86 emulator images are not supported by this APK.
 - Pause/cancel is safe at image boundaries. A tile already executing in JNI/Vulkan is allowed to finish before the next safe cancellation check.
@@ -46,12 +49,12 @@ The project contains one development workflow:
 
 `.github/workflows/ClarityLab_Import_Bootstrap_Workflow.yml`
 
-1. Replace the repository's fixed-name workflow with `ClarityLab_0.1.11_Import_Bootstrap_Workflow.yml` from the BuildConfig package. Keep the filename inside GitHub exactly `ClarityLab_Import_Bootstrap_Workflow.yml` and commit this change first.
-2. Upload `ClarityLab_0.1.11_GitHub_Import.zip` to the root of `ACG-Sakura/ClarityLab` and commit it afterward.
+1. Replace the repository's fixed-name workflow with `ClarityLab_0.1.12_Import_Bootstrap_Workflow.yml` from the BuildConfig package. Keep the filename inside GitHub exactly `ClarityLab_Import_Bootstrap_Workflow.yml` and commit this change first.
+2. Upload `ClarityLab_0.1.12_GitHub_Import.zip` to the root of `ACG-Sakura/ClarityLab` and commit it afterward.
 3. The workflow validates the version, installs Android API 37.0, NDK `29.0.14206865` and CMake `3.31.6`.
 4. It downloads the NCNN `20260526` Android Vulkan package and verifies its published SHA-256.
 5. It downloads the full Ubuntu portable archive from the official Real-ESRGAN v0.2.5.0 release (not the small CLI-only archive), checks the archive size and ZIP integrity, then verifies the `realesrgan-x4plus-anime.param` and `.bin` files before staging them into APK assets.
-6. It runs `:app:testDebugUnitTest` and `:app:assembleDebug`, then uploads one artifact: `ClarityLab-0.1.11-Debug-APK`. The APK inside is `ClarityLab_0.1.11_Debug.apk`.
+6. It runs `:app:testDebugUnitTest` and `:app:assembleDebug`, then uploads one artifact: `ClarityLab-0.1.12-Debug-APK`. The APK inside is `ClarityLab_0.1.12_Debug.apk`.
 
 For a manual run, open Actions → **Import versioned ClarityLab ZIP and build Debug APK** → Run workflow. It selects the highest versioned import ZIP in the repository. The uploaded versioned ZIP is retained after source import, so the bot's follow-up commit does not trigger a duplicate build.
 

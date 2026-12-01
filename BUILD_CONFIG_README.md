@@ -1,10 +1,10 @@
-# ClarityLab v0.1.11 build configuration
+# ClarityLab v0.1.12 build configuration
 
 The fixed workflow path inside GitHub remains:
 
 `.github/workflows/ClarityLab_Import_Bootstrap_Workflow.yml`
 
-The downloadable standalone workflow is versioned as `ClarityLab_0.1.11_Import_Bootstrap_Workflow.yml`. Copy it into GitHub using the fixed repository filename shown above.
+The downloadable standalone workflow is versioned as `ClarityLab_0.1.12_Import_Bootstrap_Workflow.yml`. Copy it into GitHub using the fixed repository filename shown above.
 
 ## What this workflow does
 
@@ -19,13 +19,13 @@ The app source in this release compiles the JNI bridge with C++ exceptions and R
 6. Downloads the full portable Ubuntu bundle from the official `xinntao/Real-ESRGAN` release `v0.2.5.0`. This is intentionally different from the small CLI-only archive in `xinntao/Real-ESRGAN-ncnn-vulkan` release `v0.2.0` that caused the previous failure.
 7. Checks ZIP integrity and a minimum archive-size guard, then verifies that both `realesrgan-x4plus-anime.param` and `realesrgan-x4plus-anime.bin` exist and are non-empty before staging them into app assets. If they are missing, the log prints the `.param`/`.bin` entries found instead of failing later with an empty `cp` path.
 8. Runs unit tests and builds one `arm64-v8a` Debug APK. It does not generate an unsigned Release APK.
-9. Uploads `ClarityLab_0.1.11_Debug.apk` as artifact `ClarityLab-0.1.11-Debug-APK`.
+9. Uploads `ClarityLab_0.1.12_Debug.apk` as artifact `ClarityLab-0.1.12-Debug-APK`.
 
 ## Upload procedure
 
 - Replace `.github/workflows/ClarityLab_Import_Bootstrap_Workflow.yml` with the versioned standalone workflow file; do not change the filename inside GitHub.
 - Commit that workflow update first.
-- Upload `ClarityLab_0.1.11_GitHub_Import.zip` to the repository root and commit it afterward.
+- Upload `ClarityLab_0.1.12_GitHub_Import.zip` to the repository root and commit it afterward.
 - Do not upload BuildConfig ZIP or the regular Source ZIP as the source-import ZIP.
 
 `android-ci.yml` and `release-build.yml` are intentionally not included. Development builds are handled by this single importer workflow; release signing will be added when the app is ready for release.
@@ -38,6 +38,6 @@ Install JDK 17, Android SDK API 37, NDK `29.0.14206865`, CMake `3.31.6`, Gradle 
 
 The generated Gradle Wrapper JAR is not included; use installed Gradle 9.5.0 or generate the wrapper with the supplied bootstrap script.
 
-## New in 0.1.11
+## New in 0.1.12
 
 The application reports the NCNN Vulkan physical-device name and type, live backend state, direct CPU selection or CPU fallback reason, total per-image processing time, tile count and average full JNI tile-call duration. NCNN CPU device type 3 is not labelled as GPU acceleration. The UI only calls Vulkan active after the first native tile call succeeds. The native GPU name query uses `ncnn::get_gpu_info(gpuId).device_name()`.

@@ -1,4 +1,4 @@
-## 0.1.11 — inference backend visibility
+## 0.1.12 — inference backend visibility
 
 - [x] Query the Vulkan device name from NCNN via JNI.
 - [x] Report Vulkan initialization and confirmed first-tile execution in the processing UI.

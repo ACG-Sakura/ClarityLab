@@ -1,6 +1,6 @@
 # Third-party notices and model provenance
 
-ClarityLab uses or packages the following upstream components in the v0.1.10 development build. Keep this notice with source and binary distributions.
+ClarityLab uses or packages the following upstream components in the v0.1.12 development build. Keep this notice with source and binary distributions.
 
 ## Tencent ncnn
 
@@ -54,4 +54,4 @@ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND 
 
 ## Other models shown in the UI
 
-Real-CUGAN, Waifu2x, general Real-ESRGAN, GFPGAN and CodeFormer are currently catalog-only and are not bundled or enabled in v0.1.10. Their code, model weights and licenses must be reviewed separately before integration.
+Real-CUGAN, Waifu2x, general Real-ESRGAN, GFPGAN and CodeFormer are currently catalog-only and are not bundled or enabled in v0.1.12. Their code, model weights and licenses must be reviewed separately before integration.
