@@ -1,10 +1,10 @@
-# ClarityLab v0.2.0 build configuration
+# ClarityLab v0.2.1 build configuration
 
 The fixed workflow path inside GitHub remains:
 
 `.github/workflows/ClarityLab_Import_Bootstrap_Workflow.yml`
 
-The downloadable standalone workflow is versioned as `ClarityLab_0.2.0_Import_Bootstrap_Workflow.yml`. Copy it into GitHub using the fixed repository filename shown above.
+The downloadable standalone workflow is versioned as `ClarityLab_0.2.1_Import_Bootstrap_Workflow.yml`. Copy it into GitHub using the fixed repository filename shown above.
 
 ## What this workflow does
 
@@ -19,13 +19,13 @@ The app source in this release compiles the JNI bridge with C++ exceptions and R
 6. Downloads the full portable Ubuntu bundle from the official `xinntao/Real-ESRGAN` release `v0.2.5.0`. This is intentionally different from the small CLI-only archive in `xinntao/Real-ESRGAN-ncnn-vulkan` release `v0.2.0` that caused the previous failure.
 7. Checks ZIP integrity and a minimum archive-size guard, then verifies that both `realesrgan-x4plus-anime.param` and `realesrgan-x4plus-anime.bin` exist and are non-empty before staging them into app assets. If they are missing, the log prints the `.param`/`.bin` entries found instead of failing later with an empty `cp` path.
 8. Runs unit tests and builds one `arm64-v8a` Debug APK. It does not generate an unsigned Release APK.
-9. Uploads `ClarityLab_0.2.0_Debug.apk` as artifact `ClarityLab-0.2.0-Debug-APK`.
+9. Uploads `ClarityLab_0.2.1_Debug.apk` as artifact `ClarityLab-0.2.1-Debug-APK`.
 
 ## Upload procedure
 
 - Replace `.github/workflows/ClarityLab_Import_Bootstrap_Workflow.yml` with the versioned standalone workflow file; do not change the filename inside GitHub.
 - Commit that workflow update first.
-- Upload `ClarityLab_0.2.0_GitHub_Import.zip` to the repository root and commit it afterward.
+- Upload `ClarityLab_0.2.1_GitHub_Import.zip` to the repository root and commit it afterward.
 - Do not upload BuildConfig ZIP or the regular Source ZIP as the source-import ZIP.
 
 `android-ci.yml` and `release-build.yml` are intentionally not included. Development builds are handled by this single importer workflow; release signing will be added when the app is ready for release.
@@ -47,3 +47,11 @@ The application reports the NCNN Vulkan physical-device name and type, live back
 The application limits each batch to 10 images. It writes the output tile cores into a random-access RGBA backing file and encodes PNG scanlines in bounded chunks, avoiding a full-size output Bitmap. Before starting a Vulkan or CPU session, it verifies that the cache volume has room for the raw canvas, encoded PNG and a 64 MiB reserve.
 
 The app exposes 1×, 2× and 4× final output with source-pixel limits that do not depend on aspect ratio: 4× up to 5 MP, 2× up to 12 MP, and 1× up to 30 MP. Images above 30 MP are skipped. The current model still performs native 4× inference; 1×/2× are filtered output downscales and primarily reduce final dimensions and temporary storage, not model compute. A policy-blocked image does not stop later eligible images in the batch.
+
+
+## Batch cancellation in v0.2.1
+
+- “取消剩余任务” immediately marks queued images cancelled while the active image continues.
+- “取消全部任务” asks for confirmation, marks queued images cancelled immediately and requests safe-boundary cancellation of the active image.
+- NCNN/JNI inference already in flight is allowed to return; cancellation is then checked before another native tile starts and during streamed PNG encoding.
+- Incomplete temporary PNG/RGBA output is removed. Results from already completed images remain saveable.

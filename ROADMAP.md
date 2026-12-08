@@ -1,3 +1,13 @@
+## v0.2.1 — responsive batch cancellation
+
+- [x] Immediately show queued-task cancellation when “取消剩余任务” is tapped.
+- [x] Add “取消全部任务” and request confirmation before stopping the active image.
+- [x] Cooperatively stop the active image at a safe tile boundary; never interrupt a native JNI/NCNN tile in flight.
+- [x] Check cancellation during streamed PNG encoding and remove incomplete output.
+- [x] Preserve already completed image outputs.
+- [ ] Verify GitHub Actions unit tests and Debug APK build for v0.2.1.
+- [ ] Verify both cancellation actions on the OnePlus Ace 5 Pro during Vulkan processing and PNG encoding.
+
 # ClarityLab development roadmap
 
 ## v0.1.14 — pixel-aware output sizing

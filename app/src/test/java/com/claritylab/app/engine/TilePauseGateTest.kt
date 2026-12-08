@@ -45,4 +45,34 @@ class TilePauseGateTest {
         gate.awaitIfPaused()
         assertFalse(gate.isPaused)
     }
+    @Test
+    fun cancelRequestUnblocksPausedGateAndIsObserved() = runBlocking {
+        val gate = TilePauseGate()
+        gate.pause()
+        var cancellationObserved = false
+        val waiter = launch {
+            try {
+                gate.awaitIfPaused()
+            } catch (_: ProcessingCancelledException) {
+                cancellationObserved = true
+            }
+        }
+        yield()
+        gate.cancel()
+        waiter.join()
+        assertTrue(cancellationObserved)
+        assertTrue(gate.isCancelled)
+        assertFalse(gate.isPaused)
+        try {
+            gate.throwIfCancelled()
+            throw AssertionError("Expected cooperative cancellation")
+        } catch (_: ProcessingCancelledException) {
+            // Expected: cancellation is surfaced at the next safe boundary.
+        }
+        gate.reset()
+        gate.throwIfCancelled()
+        assertFalse(gate.isCancelled)
+    }
+
 }
+

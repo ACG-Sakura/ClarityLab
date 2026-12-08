@@ -1,9 +1,18 @@
 # ClarityLab Android
 
-**Version:** `0.2.0`  
+**Version:** `0.2.1`  
 **Application ID:** `com.claritylab.app`  
 **Purpose:** Local Android image enhancement; first native model path is Real-ESRGAN x4plus-anime through NCNN.  
 **Target test device:** OnePlus Ace 5 Pro / Android 16 / 16 GB RAM.
+
+## What's new in 0.2.1
+
+- Advanced Android `versionCode` to `17` and `versionName` to `0.2.1`.
+- “取消剩余任务” now immediately marks queued images as cancelled and displays feedback; the current image continues to completion.
+- Added “取消全部任务” with a confirmation step. It immediately cancels queued images and cooperatively stops the active image at the next safe tile boundary.
+- The active task shows “正在取消” while an in-flight JNI/NCNN tile returns. Streaming PNG encoding also checks the cancellation request per scanline.
+- Unfinished temporary output is removed on cancellation; already completed outputs remain available to save.
+- Fixed cancellation propagation so a requested cancellation is not converted into a generic image-processing failure, and added a tile-gate cancellation test.
 
 ## What's new in 0.2.0
 
@@ -56,6 +65,7 @@
 - Only `arm64-v8a` is packaged in this development build, matching the target phone. x86 emulator images are not supported by this APK.
 - Pause is now honored at tile boundaries. A tile already executing in JNI/Vulkan is allowed to finish, including its non-overlapping output write, before the next tile is dispatched. “取消剩余任务” deliberately finishes the current image and then stops queued images. A process kill during a task cannot preserve the in-memory queue; a fresh process removes abandoned temporary-session files on startup.
 - The current model does not expose a separate denoise-strength parameter. The four UI denoise presets are preserved for future model adapters; with Real-ESRGAN Anime the engine reports that the requested denoise preset is not independently applied.
+- “取消剩余任务” immediately marks queued images cancelled while the active image finishes. “取消全部任务” immediately cancels queued images and stops the active image after the current uninterruptible JNI tile returns; incomplete temporary outputs are cleaned, while already completed results are preserved.
 - Two-times output is a filtered resize of the model's x4 result, not a separately trained native x2 model.
 - The final output is backed by a temporary raw RGBA file and encoded as PNG scanlines; no full-size output Bitmap is allocated. This reduces managed-heap pressure but requires temporary disk space. The preflight reserves about twice the raw RGBA size plus 64 MiB; very large images may still be rejected if storage is low.
 - Tile size, one-in-flight scheduling and yielding reduce peak working-set and long uninterrupted submissions, but do not guarantee a perfectly stutter-free display. Real Adreno driver behavior still needs device acceptance testing.
@@ -67,12 +77,12 @@ The project contains one development workflow:
 
 `.github/workflows/ClarityLab_Import_Bootstrap_Workflow.yml`
 
-1. Replace the repository's fixed-name workflow with `ClarityLab_0.2.0_Import_Bootstrap_Workflow.yml` from the BuildConfig package. Keep the filename inside GitHub exactly `ClarityLab_Import_Bootstrap_Workflow.yml` and commit this change first.
-2. Upload `ClarityLab_0.2.0_GitHub_Import.zip` to the root of `ACG-Sakura/ClarityLab` and commit it afterward.
+1. Replace the repository's fixed-name workflow with `ClarityLab_0.2.1_Import_Bootstrap_Workflow.yml` from the BuildConfig package. Keep the filename inside GitHub exactly `ClarityLab_Import_Bootstrap_Workflow.yml` and commit this change first.
+2. Upload `ClarityLab_0.2.1_GitHub_Import.zip` to the root of `ACG-Sakura/ClarityLab` and commit it afterward.
 3. The workflow validates the version, installs Android API 37.0, NDK `29.0.14206865` and CMake `3.31.6`.
 4. It downloads the NCNN `20260526` Android Vulkan package and verifies its published SHA-256.
 5. It downloads the full Ubuntu portable archive from the official Real-ESRGAN v0.2.5.0 release (not the small CLI-only archive), checks the archive size and ZIP integrity, then verifies the `realesrgan-x4plus-anime.param` and `.bin` files before staging them into APK assets.
-6. It runs `:app:testDebugUnitTest` and `:app:assembleDebug`, then uploads one artifact: `ClarityLab-0.2.0-Debug-APK`. The APK inside is `ClarityLab_0.2.0_Debug.apk`.
+6. It runs `:app:testDebugUnitTest` and `:app:assembleDebug`, then uploads one artifact: `ClarityLab-0.2.1-Debug-APK`. The APK inside is `ClarityLab_0.2.1_Debug.apk`.
 
 For a manual run, open Actions → **Import versioned ClarityLab ZIP and build Debug APK** → Run workflow. It selects the highest versioned import ZIP in the repository. The uploaded versioned ZIP is retained after source import, so the bot's follow-up commit does not trigger a duplicate build.
 

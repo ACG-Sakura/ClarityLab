@@ -1,3 +1,12 @@
+## 0.2.1 — 2026-12-08
+
+- Bumped Android `versionCode` from 16 to 17 and `versionName` from 0.2.0 to 0.2.1.
+- Changed “取消剩余任务” to immediately mark all queued images as cancelled and show an inline confirmation notice; the currently processing image is allowed to finish as before.
+- Added “取消全部任务” with a confirmation dialog. Queued images are marked cancelled immediately, while the active image receives a cooperative cancel request and stops at the next safe tile boundary after any in-flight JNI/NCNN call returns.
+- Added a distinct “正在取消” active-task status. After the active image stops, unfinished raw/PNG temporary output is removed; already completed image results remain available to save.
+- Extended cancellation checks to the end of native tile inference and throughout streaming PNG scanline encoding, and fixed engine cancellation propagation so user-requested cancellation is not misreported as a processing failure.
+- Added a unit test that verifies cancellation unblocks a paused tile gate and is observed at the next safe boundary.
+
 ## 0.2.0 — 2026-12-08
 
 - Bumped Android `versionCode` from 15 to 16 and `versionName` from 0.1.14 to 0.2.0.

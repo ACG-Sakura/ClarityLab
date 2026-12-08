@@ -159,6 +159,7 @@ private enum class BatchStatus(val title: String) {
     COMPLETED("已完成"),
     FAILED("处理失败"),
     BLOCKED("暂不可处理"),
+    CANCELLING("正在取消"),
     CANCELLED("已取消")
 }
 
@@ -229,6 +230,9 @@ private fun ClarityLabApp() {
     var batchJob by remember { mutableStateOf<Job?>(null) }
     var isBatchPaused by remember { mutableStateOf(false) }
     var cancelAfterCurrent by remember { mutableStateOf(false) }
+    var cancelAllRequested by remember { mutableStateOf(false) }
+    var cancelNotice by remember { mutableStateOf<String?>(null) }
+    var showCancelAllDialog by remember { mutableStateOf(false) }
     var resumeSignal by remember {
         mutableStateOf(CompletableDeferred<Unit>().also { it.complete(Unit) })
     }
@@ -373,8 +377,10 @@ private fun ClarityLabApp() {
             activeSheet = null
             isBatchPaused = false
             cancelAfterCurrent = false
+            cancelAllRequested = false
+            cancelNotice = null
             resumeSignal = CompletableDeferred<Unit>().also { it.complete(Unit) }
-            tilePauseGate.resume()
+            tilePauseGate.reset()
             batchPolicy = TileExecutionPolicy.default()
             batchSummary = ""
             saveOutputsMessage = null
@@ -397,6 +403,15 @@ private fun ClarityLabApp() {
         if (index in batchTasks.indices) batchTasks[index] = task
     }
 
+    fun markQueuedTasksCancelled(message: String) {
+        for (pending in batchTasks.indices) {
+            val queued = batchTasks[pending]
+            if (queued.status == BatchStatus.QUEUED) {
+                updateTask(pending, queued.copy(status = BatchStatus.CANCELLED, message = message))
+            }
+        }
+    }
+
     fun startBatch() {
         if (selectedImages.isEmpty()) {
             scope.launch { snackbarHostState.showSnackbar("请先选择图片。") }
@@ -407,11 +422,13 @@ private fun ClarityLabApp() {
             return
         }
         batchJob?.cancel()
-        tilePauseGate.resume()
+        tilePauseGate.reset()
         batchTasks.clear()
         batchTasks.addAll(selectedImages.map { BatchTask(it) })
         isBatchPaused = false
         cancelAfterCurrent = false
+        cancelAllRequested = false
+        cancelNotice = null
         resumeSignal = CompletableDeferred<Unit>().also { it.complete(Unit) }
         batchPolicy = DeviceResourcePolicy.current(context)
         batchSummary = "正在准备批量任务。"
@@ -426,17 +443,9 @@ private fun ClarityLabApp() {
         batchJob = scope.launch {
             var blocked = false
             for (index in batchTasks.indices) {
-                if (cancelAfterCurrent) {
-                    for (pending in index until batchTasks.size) {
-                        val task = batchTasks[pending]
-                        if (task.status == BatchStatus.QUEUED) {
-                            updateTask(pending, task.copy(status = BatchStatus.CANCELLED, message = "用户取消了剩余任务。"))
-                        }
-                    }
-                    break
-                }
+                if (cancelAllRequested || cancelAfterCurrent) break
                 if (isBatchPaused) resumeSignal.await()
-                if (cancelAfterCurrent) continue
+                if (cancelAllRequested || cancelAfterCurrent) break
 
                 val task = batchTasks[index]
                 // Recheck system thermal/memory pressure between images; the native engine
@@ -468,10 +477,12 @@ private fun ClarityLabApp() {
                                 onProgress = { fraction ->
                                     scope.launch(Dispatchers.Main.immediate) {
                                         val latest = batchTasks.getOrNull(index) ?: return@launch
-                                        updateTask(index, latest.copy(progress = fraction.coerceIn(0f, 1f), message = "当前图片处理 ${(fraction * 100).toInt()}%"))
+                                        val progressMessage = if (latest.status == BatchStatus.CANCELLING) latest.message else "当前图片处理 ${(fraction * 100).toInt()}%"
+                                        updateTask(index, latest.copy(progress = fraction.coerceIn(0f, 1f), message = progressMessage))
                                     }
                                 },
                                 onTileBoundary = { tilePauseGate.awaitIfPaused() },
+                                checkCancelled = { tilePauseGate.throwIfCancelled() },
                                 onInferenceStatus = { status ->
                                     scope.launch(Dispatchers.Main.immediate) {
                                         val latest = batchTasks.getOrNull(index) ?: return@launch
@@ -481,11 +492,26 @@ private fun ClarityLabApp() {
                             )
                         )
                     }
+                } catch (cancelled: com.claritylab.app.engine.ProcessingCancelledException) {
+                    if (!cancelAllRequested) throw cancelled
+                    val latest = batchTasks.getOrNull(index) ?: task
+                    updateTask(
+                        index,
+                        latest.copy(
+                            status = BatchStatus.CANCELLED,
+                            progress = 0f,
+                            message = "已取消当前图片；未完成的临时输出已清理。",
+                            outputUris = emptyList()
+                        )
+                    )
+                    markQueuedTasksCancelled("用户取消了全部任务。")
+                    null
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (error: Exception) {
                     EngineResult.Failure(error.message ?: "处理时发生未知错误。")
                 }
+                if (result == null) break
                 when (result) {
                     is EngineResult.Success -> {
                         val latest = batchTasks.getOrNull(index) ?: task
@@ -512,19 +538,21 @@ private fun ClarityLabApp() {
                     is EngineResult.Unavailable -> {
                         updateTask(index, task.copy(status = BatchStatus.BLOCKED, progress = 0f, message = result.reason))
                         for (pending in index + 1 until batchTasks.size) {
-                            val stopStatus = if (cancelAfterCurrent) BatchStatus.CANCELLED else BatchStatus.BLOCKED
-                            val stopMessage = if (cancelAfterCurrent) "用户取消了剩余任务。" else "推理环境不可用，未启动此图片。"
+                            val cancellationRequested = cancelAfterCurrent || cancelAllRequested
+                            val stopStatus = if (cancellationRequested) BatchStatus.CANCELLED else BatchStatus.BLOCKED
+                            val stopMessage = if (cancellationRequested) "用户取消了剩余任务。" else "推理环境不可用，未启动此图片。"
                             updateTask(pending, batchTasks[pending].copy(status = stopStatus, message = stopMessage))
                         }
-                        blocked = !cancelAfterCurrent
+                        blocked = !(cancelAfterCurrent || cancelAllRequested)
                         break
                     }
                 }
             }
             val policyBlockedCount = batchTasks.count { it.status == BatchStatus.BLOCKED }
-            tilePauseGate.resume()
+            tilePauseGate.reset()
             isBatchPaused = false
             batchSummary = when {
+                cancelAllRequested -> "已取消全部未完成任务。已完成图片的结果会保留；正在处理的图片会在安全边界停止并清理未完成的临时输出。"
                 blocked -> "推理环境不可用或模型不匹配，剩余图片已安全停止。"
                 cancelAfterCurrent -> "已停止后续图片任务。"
                 policyBlockedCount > 0 -> "批量任务已执行完毕，${policyBlockedCount} 张图片因像素数或处理条件不符合而跳过。"
@@ -608,7 +636,7 @@ private fun ClarityLabApp() {
                     actions = {
                         AssistChip(
                             onClick = {
-                                dialogMessage = "ClarityLab 在本机完成图片处理，不上传图片。当前版本 v0.2.0；Real-ESRGAN Anime 已支持 Vulkan/CPU 推理，其他模型仍在适配。"
+                                dialogMessage = "ClarityLab 在本机完成图片处理，不上传图片。当前版本 v0.2.1；Real-ESRGAN Anime 已支持 Vulkan/CPU 推理，其他模型仍在适配。"
                             },
                             label = { Text("纯本地") },
                             leadingIcon = {
@@ -651,6 +679,9 @@ private fun ClarityLabApp() {
                 modifier = Modifier.padding(innerPadding),
                 tasks = batchTasks,
                 isPaused = isBatchPaused,
+                cancelNotice = cancelNotice,
+                cancelRequested = cancelAfterCurrent || cancelAllRequested,
+                cancelAllRequested = cancelAllRequested,
                 policy = batchPolicy,
                 onPause = {
                     if (!isBatchPaused) {
@@ -665,12 +696,16 @@ private fun ClarityLabApp() {
                     resumeSignal.complete(Unit)
                 },
                 onCancel = {
-                    cancelAfterCurrent = true
-                    isBatchPaused = false
-                    tilePauseGate.resume()
-                    resumeSignal.complete(Unit)
-                    if (batchJob == null) page = AppPage.RESULT
-                }
+                    if (!cancelAfterCurrent && !cancelAllRequested) {
+                        cancelAfterCurrent = true
+                        cancelNotice = "已取消后续任务；当前图片会继续处理，完成后停止队列。"
+                        markQueuedTasksCancelled("用户取消了剩余任务。")
+                        isBatchPaused = false
+                        tilePauseGate.resume()
+                        resumeSignal.complete(Unit)
+                    }
+                },
+                onRequestCancelAll = { showCancelAllDialog = true }
             )
             AppPage.RESULT -> BatchResultPage(
                 modifier = Modifier.padding(innerPadding),
@@ -741,6 +776,35 @@ private fun ClarityLabApp() {
                 null -> Unit
             }
         }
+    }
+
+    if (showCancelAllDialog) {
+        AlertDialog(
+            onDismissRequest = { showCancelAllDialog = false },
+            title = { Text("取消全部任务？") },
+            text = { Text("尚未开始的图片会立即标记为已取消。正在处理的图片会在当前不可中断的 AI 分块结束后停止，未完成的临时输出会被清理。") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showCancelAllDialog = false
+                        if (!cancelAllRequested) {
+                            cancelAllRequested = true
+                            cancelNotice = "已请求取消全部任务：等待当前 AI 分块安全结束后停止。"
+                            markQueuedTasksCancelled("用户取消了全部任务。")
+                            batchTasks.indexOfFirst { it.status == BatchStatus.PROCESSING }.takeIf { it >= 0 }?.let { activeIndex ->
+                                val active = batchTasks[activeIndex]
+                                updateTask(activeIndex, active.copy(status = BatchStatus.CANCELLING, message = "已请求取消，正在等待当前 AI 分块结束。"))
+                            }
+                            isBatchPaused = false
+                            tilePauseGate.cancel()
+                            resumeSignal.complete(Unit)
+                        }
+                    },
+                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) { Text("确认取消全部") }
+            },
+            dismissButton = { TextButton(onClick = { showCancelAllDialog = false }) { Text("继续处理") } }
+        )
     }
 
     if (dialogMessage != null) {
@@ -1175,25 +1239,33 @@ private fun BatchProcessingPage(
     modifier: Modifier,
     tasks: List<BatchTask>,
     isPaused: Boolean,
+    cancelNotice: String?,
+    cancelRequested: Boolean,
+    cancelAllRequested: Boolean,
     policy: TileExecutionPolicy,
     onPause: () -> Unit,
     onResume: () -> Unit,
-    onCancel: () -> Unit
+    onCancel: () -> Unit,
+    onRequestCancelAll: () -> Unit
 ) {
     val terminalCount = tasks.count { it.status in setOf(BatchStatus.COMPLETED, BatchStatus.FAILED, BatchStatus.BLOCKED, BatchStatus.CANCELLED) }
-    val activeProgress = tasks.firstOrNull { it.status == BatchStatus.PROCESSING }?.progress ?: 0f
+    val activeProgress = tasks.firstOrNull { it.status == BatchStatus.PROCESSING || it.status == BatchStatus.CANCELLING }?.progress ?: 0f
     val progress = if (tasks.isEmpty()) 0f else (terminalCount + activeProgress) / tasks.size.toFloat()
     Column(modifier = modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("批量处理", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         Text("已结束 $terminalCount / ${tasks.size} 张 · 单张顺序执行", color = MaterialTheme.colorScheme.secondary)
         LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
         Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = RoundedCornerShape(13.dp)) {
-            Text(
-                "资源保护策略：每次只运行一个分块，核心尺寸 ${policy.tileCoreSize}px；暂停会在当前分块完成后生效。",
-                modifier = Modifier.padding(12.dp),
-                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                style = MaterialTheme.typography.bodySmall
-            )
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    "资源保护策略：每次只运行一个分块，核心尺寸 ${policy.tileCoreSize}px；暂停会在当前分块完成后生效。",
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    style = MaterialTheme.typography.bodySmall
+                )
+                if (cancelNotice != null) {
+                    Text(cancelNotice, color = MaterialTheme.colorScheme.onPrimaryContainer, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                }
+            }
         }
         Column(modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             tasks.forEachIndexed { index, task ->
@@ -1201,12 +1273,20 @@ private fun BatchProcessingPage(
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-            OutlinedButton(onClick = if (isPaused) onResume else onPause, modifier = Modifier.weight(1f)) {
+            OutlinedButton(onClick = if (isPaused) onResume else onPause, enabled = !cancelAllRequested, modifier = Modifier.weight(1f)) {
                 Text(if (isPaused) "继续" else "暂停")
             }
-            Button(onClick = onCancel, modifier = Modifier.weight(1f)) { Text("取消剩余任务") }
+            OutlinedButton(onClick = onCancel, enabled = !cancelRequested, modifier = Modifier.weight(1f)) {
+                Text(if (cancelRequested) "剩余任务已取消" else "取消剩余任务")
+            }
         }
-        Text("暂停会等待当前 AI 分块完成；取消剩余任务会完成当前图片后停止后续图片。", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
+        Button(
+            onClick = onRequestCancelAll,
+            enabled = !cancelAllRequested,
+            colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+            modifier = Modifier.fillMaxWidth()
+        ) { Text("取消全部任务") }
+        Text("取消剩余任务会让当前图片继续完成；取消全部任务会在当前不可中断的 AI 分块结束后停止当前图片，并取消队列。", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
     }
 }
 
@@ -1303,7 +1383,7 @@ private fun BatchTaskRow(index: Int, task: BatchTask) {
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                if (task.status == BatchStatus.PROCESSING) {
+                if (task.status == BatchStatus.PROCESSING || task.status == BatchStatus.CANCELLING) {
                     Spacer(Modifier.height(4.dp))
                     LinearProgressIndicator(progress = { task.progress }, modifier = Modifier.fillMaxWidth())
                 }
@@ -1314,6 +1394,7 @@ private fun BatchTaskRow(index: Int, task: BatchTask) {
             Text(task.status.title, style = MaterialTheme.typography.labelSmall, color = when (task.status) {
                 BatchStatus.COMPLETED -> Color(0xFF23834A)
                 BatchStatus.FAILED, BatchStatus.BLOCKED -> MaterialTheme.colorScheme.error
+                BatchStatus.CANCELLING -> MaterialTheme.colorScheme.error
                 else -> MaterialTheme.colorScheme.primary
             })
         }

@@ -38,7 +38,9 @@ data class ImageProcessingRequest(
     val onProgress: (Float) -> Unit = {},
     val onInferenceStatus: (InferenceStatus) -> Unit = {},
     /** Wait before dispatching the next native tile; never interrupts a tile already in JNI. */
-    val onTileBoundary: suspend () -> Unit = {}
+    val onTileBoundary: suspend () -> Unit = {},
+    /** Cooperative cancellation check used after native calls and during PNG encoding. */
+    val checkCancelled: () -> Unit = {}
 )
 
 enum class InferenceBackend(val displayName: String) {
@@ -125,6 +127,7 @@ class NcnnImageProcessingEngine(private val context: Context) : ImageProcessingE
         if (request.maxConcurrentTiles != 1) {
             return EngineResult.Failure("当前移动端推理固定为单分块串行执行，以控制 GPU 和内存压力。")
         }
+        request.checkCancelled()
 
         val imageStartedAt = SystemClock.elapsedRealtime()
         return try {
@@ -238,6 +241,9 @@ class NcnnImageProcessingEngine(private val context: Context) : ImageProcessingE
                 } catch (error: kotlinx.coroutines.CancellationException) {
                     output.delete()
                     throw error
+                } catch (error: ProcessingCancelledException) {
+                    output.delete()
+                    throw error
                 } catch (error: OutputScaleLimitException) {
                     output.delete()
                     EngineResult.Blocked(error.message ?: "当前图片超过所选倍率的像素上限。")
@@ -252,6 +258,10 @@ class NcnnImageProcessingEngine(private val context: Context) : ImageProcessingE
                     EngineResult.Failure(error.message ?: "图片处理失败，请换一张图片重试。")
                 }
             }
+        } catch (error: ProcessingCancelledException) {
+            throw error
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
         } catch (error: NativeBackendException) {
             EngineResult.Unavailable(error.message ?: "NCNN 推理环境不可用。")
         } catch (error: SecurityException) {
@@ -400,6 +410,7 @@ class NcnnImageProcessingEngine(private val context: Context) : ImageProcessingE
                     // A pause takes effect only at a safe boundary: the previous JNI
                     // inference and its output write have completed before this gate.
                     request.onTileBoundary()
+                    request.checkCancelled()
                     coroutineContext.ensureActive()
                     val region = Rect(tile.x.readStart, tile.y.readStart, tile.x.readEnd, tile.y.readEnd)
                     val inputBitmap = decoder.decodeRegion(region, options)
@@ -434,6 +445,9 @@ class NcnnImageProcessingEngine(private val context: Context) : ImageProcessingE
                         rgb[rgbOffset++] = (pixel and 0xff).toByte()
                     }
 
+                    // Avoid dispatching another native tile if cancellation arrived while
+                    // the current tile's input buffers were being prepared.
+                    request.checkCancelled()
                     val tileInferenceStarted = SystemClock.elapsedRealtimeNanos()
                     val modelOutput = try {
                         NcnnNative.nativeProcessTile(session, rgb, inputWidth, inputHeight)
@@ -443,6 +457,7 @@ class NcnnImageProcessingEngine(private val context: Context) : ImageProcessingE
                     // The native call is not interruptible. Observe cancellation as soon as it
                     // returns, before allocating/copying the model's full tile output.
                     coroutineContext.ensureActive()
+                    request.checkCancelled()
                     totalTileInferenceNanos += (SystemClock.elapsedRealtimeNanos() - tileInferenceStarted).coerceAtLeast(0L)
                     completedTileCount++
                     if (completedTileCount == 1) {
@@ -541,13 +556,19 @@ class NcnnImageProcessingEngine(private val context: Context) : ImageProcessingE
             }
 
             coroutineContext.ensureActive()
+            request.checkCancelled()
             StreamingPngEncoder.encode(
                 rgbaFile = rawFile,
                 pngFile = outputFile,
                 width = outputWidth,
                 height = outputHeight,
-                checkCancelled = { coroutineContext.ensureActive() }
+                checkCancelled = {
+                    coroutineContext.ensureActive()
+                    request.checkCancelled()
+                }
             )
+            coroutineContext.ensureActive()
+            request.checkCancelled()
             withContext(Dispatchers.Main.immediate) { request.onProgress(1f) }
 
             return InferenceRunStats(

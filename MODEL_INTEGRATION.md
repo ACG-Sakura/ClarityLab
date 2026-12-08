@@ -1,4 +1,4 @@
-# Model integration notes — ClarityLab 0.2.0
+# Model integration notes — ClarityLab 0.2.1
 
 ## Model currently wired into the app
 
@@ -22,7 +22,7 @@
 9. The batch manager proceeds to the next image only after the current image has completed. Pause/cancel takes effect at image boundaries.
 10. A successful save copies the temporary PNG into Android MediaStore under `Pictures/ClarityLab`; only then is the temporary file deleted.
 
-## Backend diagnostics in 0.2.0
+## Backend diagnostics in 0.2.1
 
 - NCNN device types 0 (discrete), 1 (integrated) and 2 (virtual) may use the Vulkan path; type 3 (CPU) is treated as CPU-only and is never labelled GPU acceleration.
 - The processing page reports the selected backend attempt. It changes to “Vulkan GPU 正在推理” only after the first JNI tile call returns a valid non-null result; a Vulkan error changes the status to CPU with its reason.
@@ -63,3 +63,11 @@ Before enabling another model, record its exact release/tag, model architecture,
 The current native model remains a fixed 4× Real-ESRGAN Anime model. The app allows final output at 4×, 2× or 1×, where 2× and 1× are filtered downscales of the native 4× result. This does not reduce the NCNN model's underlying inference computation; it reduces output dimensions and disk-backed RGBA/PNG storage.
 
 Source-image pixel limits are independent of aspect ratio: 4× for up to 5,000,000 pixels, 2× for up to 12,000,000 pixels, 1× for up to 30,000,000 pixels, and no processing above 30,000,000 pixels. Each image in a batch is checked independently before GPU/CPU initialization; policy-blocked images are skipped while eligible images continue.
+
+
+## Batch cancellation behavior in 0.2.1
+
+- “取消剩余任务” immediately marks queued images as cancelled; the active image continues to completion.
+- “取消全部任务” immediately marks queued images as cancelled and requests cooperative cancellation of the active image.
+- A JNI/NCNN inference tile is not interruptible. The active image stops after the in-flight tile returns, at the next safe tile boundary. PNG encoding also checks cancellation per scanline.
+- The in-flight image is shown as “正在取消” until cleanup finishes. Its incomplete temporary output is removed; outputs from images already completed are retained.
