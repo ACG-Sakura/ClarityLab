@@ -1,3 +1,22 @@
+## 0.1.14 — 2026-12-01
+
+- Bumped Android `versionCode` from 14 to 15 and `versionName` from 0.1.13 to 0.1.14.
+- Added source-pixel-count output limits: 4× up to 5 million pixels, 2× up to 12 million pixels, 1× up to 30 million pixels; images above 30 million pixels are not processed.
+- Added 1× output by filtered downscaling of the Real-ESRGAN Anime model's native 4× tile result. The 1×/2× settings reduce final dimensions and temporary storage, but do not proportionally reduce model inference compute.
+- Made available output chips respond to the currently previewed image and automatically lower a now-ineligible selection when switching to a larger image.
+- Added per-image output-limit validation before Vulkan/CPU initialization. An over-limit image is marked as skipped while the remaining eligible images in the batch continue.
+- Added unit tests for the 5 MP / 12 MP / 30 MP boundaries and common 16:9, 1:1, 4:3 and portrait dimensions.
+
+## 0.1.13 — 2026-12-01
+
+- Bumped Android `versionCode` from 13 to 14 and `versionName` from 0.1.12 to 0.1.13.
+- Reduced the maximum number of images in one selection/batch from 20 to 10. The Android Photo Picker limit, remaining-capacity calculation and UI counters all use the same limit.
+- Replaced the full-size output `ARGB_8888` Bitmap with a disk-backed RGBA canvas. Each completed tile writes only its non-overlapping core rows to a temporary `.rgba` file.
+- Added a streaming PNG encoder that reads the backing file one scanline at a time and emits bounded 64 KiB IDAT chunks. A full-resolution output Bitmap is no longer allocated during final assembly/encoding.
+- Added a free-space preflight that reserves space for the raw RGBA canvas, encoded PNG and a filesystem margin. Insufficient disk space is reported before Vulkan initialization, avoiding the misleading “正在初始化 Vulkan GPU” state for a storage rejection.
+- Kept tile inference serial, model weights, NCNN/Vulkan backend selection, alpha preservation and the x4 model / filtered x2 output behavior unchanged.
+- Added JVM tests for streamed PNG validity, pixel channels and alpha preservation, and invalid raw-canvas length rejection.
+
 ## 0.1.12 — 2026-12-01
 
 - Bumped Android `versionCode` from 12 to 13 and `versionName` from 0.1.11 to 0.1.12.
@@ -102,3 +121,4 @@
 
 - Added the initial Android application shell, model catalog and tile-planning foundation.
 - Added GitHub Actions build workflow and upstream/third-party notices.
+

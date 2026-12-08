@@ -34,7 +34,7 @@ The release package build is associated with Android NDK r29. ClarityLab pins ND
 - Keep image category manual; do not infer a user's private image category.
 - Keep images local; the manifest does not declare `INTERNET`.
 - Process one image at a time and one tile at a time. Never load several model instances concurrently.
-- Tile input includes 16 px neighboring context; only the non-overlapping core output is copied into the final bitmap.
+- Tile input includes 16 px neighboring context; only the non-overlapping core output is written to the disk-backed RGBA canvas and later streamed into PNG.
 - Tile core defaults are chosen per image from Android thermal and memory signals (256/192/128 px). This is a conservative policy, not a GPU utilization meter or a guarantee of stutter-free UI.
 - Try Vulkan first when NCNN reports a compatible device; retry the image on CPU after a handled native Vulkan error. Real Adreno driver behavior still requires device acceptance testing.
 - Code licenses, pretrained model licenses and model-weight redistribution terms are separate checks.

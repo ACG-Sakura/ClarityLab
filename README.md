@@ -1,13 +1,22 @@
 # ClarityLab Android
 
-**Version:** `0.1.12`  
+**Version:** `0.1.14`  
 **Application ID:** `com.claritylab.app`  
 **Purpose:** Local Android image enhancement; first native model path is Real-ESRGAN x4plus-anime through NCNN.  
 **Target test device:** OnePlus Ace 5 Pro / Android 16 / 16 GB RAM.
 
-## What's new in 0.1.12
+## What's new in 0.1.14
 
-- Advanced Android `versionCode` to `13` and `versionName` to `0.1.12`.
+- Advanced Android `versionCode` to `15` and `versionName` to `0.1.14`.
+- Added 1× output and pixel-count caps: 4× ≤5 MP, 2× ≤12 MP, 1× ≤30 MP; larger images are skipped.
+- Applied those limits per image, so one oversized image does not stop the rest of a batch.
+- Kept the Real-ESRGAN Anime model's native 4× inference path; 1× and 2× outputs are filtered downscales, not separate native-scale models.
+- Limited each image-picker selection/batch to 10 unique images.
+- Replaced the full-output `ARGB_8888` Bitmap with a disk-backed RGBA canvas; the final PNG is encoded scanline-by-scanline in bounded IDAT chunks.
+- Added a free-space check before Vulkan/CPU initialization, with a specific storage error instead of a misleading GPU-initializing state.
+- Added streamed PNG encoder tests for dimensions, color channels, alpha and invalid raw-file lengths.
+
+## Previous 0.1.12 update notes
 - Returning from the batch result page to Home (result-page button or Android system Back) now clears the current input selection, thumbnails, current preview/viewer state, batch task queue, progress, diagnostics and unsaved temporary outputs.
 - Temporary files under `cacheDir/claritylab-session` are deleted before Home is re-enabled, preventing cleanup from racing a newly started batch.
 - Images already saved to `Pictures/ClarityLab` and persistent model weights under `filesDir/models` are not touched.
@@ -18,10 +27,11 @@
 
 ## What works in this milestone
 
-- The home workbench, manual image type selection, multi-image Photo Picker (up to 20), thumbnails, full-screen zoom viewer and four denoise presets remain available.
+- The home workbench, manual image type selection, multi-image Photo Picker (up to 10), thumbnails, full-screen zoom viewer and four denoise presets remain available.
 - Real image inference is currently enabled only for **Anime** category + **Real-ESRGAN Anime** model. Other model cards remain visible as “开发中” and cannot be selected until their own adapters are integrated.
 - One image is decoded and processed at a time. Tiles are sent serially, never concurrently. The tile core is selected before each image from Android thermal/memory signals (normal 256 px, moderate thermal pressure 192 px, severe thermal/low memory 128 px; context overlap 16 px).
-- The model is a fixed x4 model. The 4× option uses its native output; the 2× option downsizes the x4 result after tile inference.
+- The model is a fixed x4 model. The 4× option uses its native output; 2× and 1× downsize the x4 result after tile inference. Lower output scales reduce final storage requirements but do not proportionally lower inference compute.
+- Output scale is checked against source pixel count (aspect ratio independent): 4× up to 5 MP, 2× up to 12 MP, 1× up to 30 MP. Above 30 MP is currently unsupported. A batch checks each image independently and skips only the image that exceeds its selected scale limit.
 - The app has no `INTERNET` permission. Model weights are packaged into the APK by the GitHub build workflow; the installed app does not download models or upload user images.
 
 ## Important limits and behavior
@@ -33,13 +43,13 @@
 - If Vulkan initialization/device discovery is unavailable, the task runs directly on CPU and reports that reason. If a Vulkan session/tile fails with a handled native error, ClarityLab discards the partial output and restarts that image on CPU.
 - Total elapsed time includes model preparation, decode, tile inference, output composition and PNG encoding. Average per-tile timing measures the full JNI call and data transfer, not only GPU kernel time.
 
-- Real image processing and 4× dimensions were confirmed on the target phone with v0.1.10 (996 × 1280 → 3984 × 5120). The v0.1.12 diagnostic screen still needs a fresh install/build to verify the reported backend and GPU name; an image result alone does not prove Vulkan was used.
+- Real image processing and 4× dimensions were confirmed on the target phone with v0.1.10 (996 × 1280 → 3984 × 5120). The v0.1.11 diagnostic screen was validated on the target phone to verify the reported backend and GPU name; an image result alone does not prove Vulkan was used.
 - If Vulkan initialization or a native Vulkan tile fails with a handled backend error, the current image is restarted using NCNN CPU inference and the reason is included in the result diagnostics. A system kill, driver-level process crash or device reset cannot be guaranteed to recover automatically.
 - Only `arm64-v8a` is packaged in this development build, matching the target phone. x86 emulator images are not supported by this APK.
 - Pause/cancel is safe at image boundaries. A tile already executing in JNI/Vulkan is allowed to finish before the next safe cancellation check.
 - The current model does not expose a separate denoise-strength parameter. The four UI denoise presets are preserved for future model adapters; with Real-ESRGAN Anime the engine reports that the requested denoise preset is not independently applied.
 - Two-times output is a filtered resize of the model's x4 result, not a separately trained native x2 model.
-- The whole final output bitmap is currently held in memory after a guarded estimate. Very large source images may be rejected before inference.
+- The final output is backed by a temporary raw RGBA file and encoded as PNG scanlines; no full-size output Bitmap is allocated. This reduces managed-heap pressure but requires temporary disk space. The preflight reserves about twice the raw RGBA size plus 64 MiB; very large images may still be rejected if storage is low.
 - Tile size, one-in-flight scheduling and yielding reduce peak working-set and long uninterrupted submissions, but do not guarantee a perfectly stutter-free display. Real Adreno driver behavior still needs device acceptance testing.
 - Other models (Real-CUGAN, Waifu2x, general Real-ESRGAN x4plus, GFPGAN and CodeFormer) are catalog entries only; they are not yet runnable.
 
@@ -49,16 +59,23 @@ The project contains one development workflow:
 
 `.github/workflows/ClarityLab_Import_Bootstrap_Workflow.yml`
 
-1. Replace the repository's fixed-name workflow with `ClarityLab_0.1.12_Import_Bootstrap_Workflow.yml` from the BuildConfig package. Keep the filename inside GitHub exactly `ClarityLab_Import_Bootstrap_Workflow.yml` and commit this change first.
-2. Upload `ClarityLab_0.1.12_GitHub_Import.zip` to the root of `ACG-Sakura/ClarityLab` and commit it afterward.
+1. Replace the repository's fixed-name workflow with `ClarityLab_0.1.14_Import_Bootstrap_Workflow.yml` from the BuildConfig package. Keep the filename inside GitHub exactly `ClarityLab_Import_Bootstrap_Workflow.yml` and commit this change first.
+2. Upload `ClarityLab_0.1.14_GitHub_Import.zip` to the root of `ACG-Sakura/ClarityLab` and commit it afterward.
 3. The workflow validates the version, installs Android API 37.0, NDK `29.0.14206865` and CMake `3.31.6`.
 4. It downloads the NCNN `20260526` Android Vulkan package and verifies its published SHA-256.
 5. It downloads the full Ubuntu portable archive from the official Real-ESRGAN v0.2.5.0 release (not the small CLI-only archive), checks the archive size and ZIP integrity, then verifies the `realesrgan-x4plus-anime.param` and `.bin` files before staging them into APK assets.
-6. It runs `:app:testDebugUnitTest` and `:app:assembleDebug`, then uploads one artifact: `ClarityLab-0.1.12-Debug-APK`. The APK inside is `ClarityLab_0.1.12_Debug.apk`.
+6. It runs `:app:testDebugUnitTest` and `:app:assembleDebug`, then uploads one artifact: `ClarityLab-0.1.14-Debug-APK`. The APK inside is `ClarityLab_0.1.14_Debug.apk`.
 
 For a manual run, open Actions → **Import versioned ClarityLab ZIP and build Debug APK** → Run workflow. It selects the highest versioned import ZIP in the repository. The uploaded versioned ZIP is retained after source import, so the bot's follow-up commit does not trigger a duplicate build.
 
 Debug APKs use a runner-generated debug signing key. Keys are not guaranteed to match between separate GitHub runner sessions, so Android may require uninstalling an earlier Debug build before installing a new one. Do not treat this Debug APK as a signed release package.
+
+## Batch and output-memory behavior
+
+- The picker and active batch are limited to 10 distinct images. Images remain processed sequentially.
+- Per tile, the model output core is written to a temporary random-access RGBA file. The final PNG is encoded one row at a time using bounded IDAT chunks. This removes the previous full-size output Bitmap allocation; temporary disk capacity is checked before any inference session is initialized.
+- The preflight reserves approximately twice the raw RGBA canvas size plus 64 MiB to accommodate both the raw canvas and PNG output. If space is insufficient, the task fails with a storage-space explanation; choose a lower output scale or free device storage.
+- The temporary raw canvas is deleted after successful encoding and also in failure/cancellation cleanup.
 
 ## Toolchain
 

@@ -1,4 +1,4 @@
-ClarityLab v0.1.12 — Third-party notices
+ClarityLab v0.1.14 — Third-party notices
 
 NCNN
 Project: https://github.com/Tencent/ncnn

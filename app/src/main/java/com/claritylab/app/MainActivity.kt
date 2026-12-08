@@ -111,6 +111,7 @@ import com.claritylab.app.engine.InferenceBackend
 import com.claritylab.app.engine.InferenceDiagnostics
 import com.claritylab.app.engine.InferenceStatus
 import com.claritylab.app.engine.NcnnImageProcessingEngine
+import com.claritylab.app.engine.OutputScalePolicy
 import com.claritylab.app.engine.TileExecutionPolicy
 import com.claritylab.app.util.CacheSessionManager
 import kotlinx.coroutines.CancellationException
@@ -124,7 +125,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.util.UUID
 
-private const val MAX_BATCH_IMAGES = 20
+private const val MAX_BATCH_IMAGES = 10
 
 class MainActivity : ComponentActivity() {
     private lateinit var cacheSessionManager: CacheSessionManager
@@ -168,7 +169,8 @@ private data class ImageInfo(
     val sizeBytes: Long?
 ) {
     val resolution: String get() = "$width × $height"
-    fun expectedResolution(scale: Int): String = "${width * scale} × ${height * scale}"
+    val pixelCount: Long get() = OutputScalePolicy.pixelCount(width, height)
+    fun expectedResolution(scale: Int): String = "${width.toLong() * scale} × ${height.toLong() * scale}"
 }
 
 private data class PreviewData(val bitmap: Bitmap?, val info: ImageInfo?)
@@ -236,6 +238,11 @@ private fun ClarityLabApp() {
     var saveOutputsMessage by remember { mutableStateOf<String?>(null) }
 
     fun loadCurrentPreview(uri: Uri?) {
+        val selectedInfo = uri?.let { selected -> selectedImages.firstOrNull { it.uri == selected }?.info }
+        if (selectedInfo != null) {
+            val allowed = OutputScalePolicy.allowedScales(selectedInfo.width, selectedInfo.height)
+            if (scale !in allowed) scale = OutputScalePolicy.maxAllowedScale(selectedInfo.width, selectedInfo.height) ?: 1
+        }
         currentUri = uri
         previewBitmap = null
         if (uri == null) {
@@ -487,6 +494,10 @@ private fun ClarityLabApp() {
                         val latest = batchTasks.getOrNull(index) ?: task
                         updateTask(index, latest.copy(status = BatchStatus.FAILED, progress = 0f, message = result.reason))
                     }
+                    is EngineResult.Blocked -> {
+                        val latest = batchTasks.getOrNull(index) ?: task
+                        updateTask(index, latest.copy(status = BatchStatus.BLOCKED, progress = 0f, message = result.reason))
+                    }
                     is EngineResult.Unavailable -> {
                         updateTask(index, task.copy(status = BatchStatus.BLOCKED, progress = 0f, message = result.reason))
                         for (pending in index + 1 until batchTasks.size) {
@@ -499,9 +510,11 @@ private fun ClarityLabApp() {
                     }
                 }
             }
+            val policyBlockedCount = batchTasks.count { it.status == BatchStatus.BLOCKED }
             batchSummary = when {
                 blocked -> "推理环境不可用或模型不匹配，剩余图片已安全停止。"
                 cancelAfterCurrent -> "已停止后续图片任务。"
+                policyBlockedCount > 0 -> "批量任务已执行完毕，${policyBlockedCount} 张图片因像素数或处理条件不符合而跳过。"
                 else -> "批量任务已执行完毕。"
             }
             page = AppPage.RESULT
@@ -582,7 +595,7 @@ private fun ClarityLabApp() {
                     actions = {
                         AssistChip(
                             onClick = {
-                                dialogMessage = "ClarityLab 在本机完成图片处理，不上传图片。当前版本 v0.1.12；Real-ESRGAN Anime 已支持 Vulkan/CPU 推理，其他模型仍在适配。"
+                                dialogMessage = "ClarityLab 在本机完成图片处理，不上传图片。当前版本 v0.1.14；Real-ESRGAN Anime 已支持 Vulkan/CPU 推理，其他模型仍在适配。"
                             },
                             label = { Text("纯本地") },
                             leadingIcon = {
@@ -697,12 +710,18 @@ private fun ClarityLabApp() {
                         else if (selectedModels.size < 3) selectedModels.add(id)
                     }
                 )
-                SettingsSheet.OUTPUT -> OutputSettingsSheet(
-                    scale = scale,
-                    denoisePreset = denoisePreset,
-                    onScaleChange = { scale = it },
-                    onDenoiseChange = { denoisePreset = it }
-                )
+                SettingsSheet.OUTPUT -> {
+                    val activeInfo = selectedImages.firstOrNull { it.uri == currentUri }?.info
+                    OutputSettingsSheet(
+                        scale = scale,
+                        denoisePreset = denoisePreset,
+                        allowedScales = activeInfo?.let { OutputScalePolicy.allowedScales(it.width, it.height) }
+                            ?: OutputScalePolicy.supportedScales.toSet(),
+                        currentPixelCount = activeInfo?.pixelCount,
+                        onScaleChange = { scale = it },
+                        onDenoiseChange = { denoisePreset = it }
+                    )
+                }
                 null -> Unit
             }
         }
@@ -772,9 +791,10 @@ private fun HomePage(
         )
         SettingSummaryCard(
             title = "输出设置",
-            value = "${scale}× 放大 · ${denoisePreset.title}降噪",
-            description = images.firstOrNull { it.uri == currentUri }?.info?.let {
-                "单张预计输出 ${it.expectedResolution(scale)}"
+            value = (if (scale == 1) "1× 原尺寸增强" else "${scale}× 放大") + " · ${denoisePreset.title}降噪",
+            description = images.firstOrNull { it.uri == currentUri }?.info?.let { info ->
+                OutputScalePolicy.blockReason(info.width, info.height, scale)
+                    ?: "单张预计输出 ${info.expectedResolution(scale)}"
             } ?: "放大倍率与降噪档位",
             onClick = { onOpenSheet(SettingsSheet.OUTPUT) }
         )
@@ -1084,17 +1104,37 @@ private fun ModelSelectionCard(
 private fun OutputSettingsSheet(
     scale: Int,
     denoisePreset: DenoisePreset,
+    allowedScales: Set<Int>,
+    currentPixelCount: Long?,
     onScaleChange: (Int) -> Unit,
     onDenoiseChange: (DenoisePreset) -> Unit
 ) {
     Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 24.dp)) {
-        SheetHeader("输出设置", "点击选项立即生效。具体降噪效果取决于所选模型的能力。")
-        Text("放大倍率", fontWeight = FontWeight.SemiBold)
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 9.dp, bottom = 20.dp)) {
-            listOf(2, 4).forEach { value ->
-                FilterChip(selected = scale == value, onClick = { onScaleChange(value) }, label = { Text("${value}×") })
+        SheetHeader("输出设置", "倍率按原图总像素数限制；选择后立即生效。")
+        Text("输出倍率", fontWeight = FontWeight.SemiBold)
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 9.dp, bottom = 8.dp)) {
+            listOf(1, 2, 4).forEach { value ->
+                FilterChip(
+                    selected = scale == value,
+                    onClick = { if (value in allowedScales) onScaleChange(value) },
+                    enabled = value in allowedScales,
+                    label = { Text(if (value == 1) "1× 原尺寸" else "${value}×") }
+                )
             }
         }
+        Text(
+            currentPixelCount?.let { "当前原图约 ${String.format(Locale.US, "%.2f", it / 1_000_000.0)} MP。${if (allowedScales.isEmpty()) "当前图片暂不支持处理。" else "已禁用超过当前图片上限的倍率。"}" }
+                ?: "4×：原图不超过 500 万像素；2×：不超过 1200 万像素；1×：不超过 3000 万像素。超过 3000 万像素暂不支持。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.secondary
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            "当前 Real-ESRGAN Anime 模型始终执行 4× AI 推理，1×/2× 是将 4× 结果滤镜缩小。较低倍率可以减少最终图片尺寸和临时存储，但不会同比降低模型推理计算量。批量图片逐张校验，超限图片会单独跳过，不影响其他图片。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.secondary
+        )
+        Spacer(Modifier.height(18.dp))
         Text("降噪强度", fontWeight = FontWeight.SemiBold)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 10.dp)) {
             DenoisePreset.entries.forEach { preset ->
