@@ -22,13 +22,17 @@
 - [ ] Test 10-image batches and large-source images on the OnePlus Ace 5 Pro.
 - [ ] Record app peak memory, temporary storage use, output-encode time and thermal behavior.
 
-## v0.2.0 — stabilize the first real model
+## v0.2.0 — stability and safe processing controls
 
-- Improve recovery from process death and stale raw-output cleanup.
-- Improve cancellation at safe tile boundaries and keep pause/cancel state accurate.
-- Calibrate default tile size on the Ace 5 Pro; thermal/memory policy is currently sampled per image.
-- Verify color handling, EXIF orientation, alpha and edge seams across representative images.
-- Compare CPU and Vulkan output, speed, memory, temperature and UI responsiveness.
+- [x] Move orphaned processing-cache cleanup to one-per-process Application startup, avoiding Activity recreation cleanup races.
+- [x] Make cleanup failure observable and prevent Home navigation from silently continuing with an uncleared session.
+- [x] Add pause/resume at safe tile boundaries; never interrupt an active NCNN/JNI tile.
+- [x] Keep “cancel remaining” semantics deterministic: finish the active image and mark pending images cancelled.
+- [x] Add JVM coverage for pause-gate blocking and idempotent resume behavior.
+- [ ] Calibrate tile sizes and thermal behavior on the OnePlus Ace 5 Pro under sustained workloads.
+- [ ] Verify EXIF orientation, color handling, alpha preservation and tile-edge seams with a representative device image set.
+- [ ] Compare CPU and Vulkan output, speed, memory, temperature and UI responsiveness on-device.
+- [ ] Verify GitHub Actions unit tests and Debug APK build for v0.2.0.
 
 ## v0.3.0 — add another anime model
 

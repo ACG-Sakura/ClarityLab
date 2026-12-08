@@ -1,3 +1,13 @@
+## 0.2.0 — 2026-12-08
+
+- Bumped Android `versionCode` from 15 to 16 and `versionName` from 0.1.14 to 0.2.0.
+- Moved stale processing-cache cleanup to the application process startup hook. An Activity recreation no longer independently clears the active session directory; a fresh app process removes orphaned PNG/RGBA intermediates left by a prior process exit. Persistent model files remain untouched.
+- Hardened temporary-session creation and deletion so failed cleanup is surfaced instead of silently reusing a partially deleted directory. Home navigation now remains in place and shows an error when cleanup fails.
+- Added a thread-safe tile-boundary pause gate. A pause request waits for the current NCNN/JNI tile and its output write to finish, then prevents the next tile from starting until resumed. It does not attempt to interrupt an in-flight Vulkan operation.
+- Kept “取消剩余任务” semantics explicit: the current image finishes, then queued images are marked cancelled. Cancelling while paused releases the pause gate so the current image can finish safely.
+- Added JVM tests for pause/resume gate blocking, idempotent controls and safe release.
+- Target-device thermal calibration, EXIF orientation verification and CPU/Vulkan visual/performance comparisons remain pending real-device testing; no device-specific performance numbers are claimed in this release.
+
 ## 0.1.14 — 2026-12-01
 
 - Bumped Android `versionCode` from 14 to 15 and `versionName` from 0.1.13 to 0.1.14.

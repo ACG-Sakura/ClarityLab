@@ -113,6 +113,7 @@ import com.claritylab.app.engine.InferenceStatus
 import com.claritylab.app.engine.NcnnImageProcessingEngine
 import com.claritylab.app.engine.OutputScalePolicy
 import com.claritylab.app.engine.TileExecutionPolicy
+import com.claritylab.app.engine.TilePauseGate
 import com.claritylab.app.util.CacheSessionManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -133,12 +134,11 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         cacheSessionManager = CacheSessionManager(applicationContext)
-        cacheSessionManager.prepareFreshSession()
         setContent { ClarityLabTheme { ClarityLabApp() } }
     }
 
     override fun onDestroy() {
-        if (::cacheSessionManager.isInitialized && isFinishing) cacheSessionManager.clearSession()
+        if (::cacheSessionManager.isInitialized && isFinishing) runCatching { cacheSessionManager.clearSession() }
         super.onDestroy()
     }
 }
@@ -209,6 +209,7 @@ private fun ClarityLabApp() {
     val scope = rememberCoroutineScope()
     val engine = remember(context) { NcnnImageProcessingEngine(context.applicationContext) }
     val snackbarHostState = remember { androidx.compose.material3.SnackbarHostState() }
+    val tilePauseGate = remember { TilePauseGate() }
 
     var selectedCategory by remember { mutableStateOf(ImageCategory.ANIME) }
     val selectedImages = remember { mutableStateListOf<PickedImage>() }
@@ -351,8 +352,15 @@ private fun ClarityLabApp() {
             // Finish deleting the previous output directory before enabling a new
             // batch. This avoids a cleanup/new-output race if the user taps Start
             // immediately after returning to Home.
-            withContext(Dispatchers.IO) {
-                CacheSessionManager(context.applicationContext).clearSession()
+            val cleanupFailure = runCatching {
+                withContext(Dispatchers.IO) {
+                    CacheSessionManager(context.applicationContext).clearSession()
+                }
+            }.exceptionOrNull()
+            if (cleanupFailure != null) {
+                isReturningHome = false
+                snackbarHostState.showSnackbar("临时文件清理失败：${cleanupFailure.message ?: "请重启应用后重试。"}")
+                return@launch
             }
 
             selectedImages.clear()
@@ -366,6 +374,7 @@ private fun ClarityLabApp() {
             isBatchPaused = false
             cancelAfterCurrent = false
             resumeSignal = CompletableDeferred<Unit>().also { it.complete(Unit) }
+            tilePauseGate.resume()
             batchPolicy = TileExecutionPolicy.default()
             batchSummary = ""
             saveOutputsMessage = null
@@ -398,6 +407,7 @@ private fun ClarityLabApp() {
             return
         }
         batchJob?.cancel()
+        tilePauseGate.resume()
         batchTasks.clear()
         batchTasks.addAll(selectedImages.map { BatchTask(it) })
         isBatchPaused = false
@@ -461,6 +471,7 @@ private fun ClarityLabApp() {
                                         updateTask(index, latest.copy(progress = fraction.coerceIn(0f, 1f), message = "当前图片处理 ${(fraction * 100).toInt()}%"))
                                     }
                                 },
+                                onTileBoundary = { tilePauseGate.awaitIfPaused() },
                                 onInferenceStatus = { status ->
                                     scope.launch(Dispatchers.Main.immediate) {
                                         val latest = batchTasks.getOrNull(index) ?: return@launch
@@ -511,6 +522,8 @@ private fun ClarityLabApp() {
                 }
             }
             val policyBlockedCount = batchTasks.count { it.status == BatchStatus.BLOCKED }
+            tilePauseGate.resume()
+            isBatchPaused = false
             batchSummary = when {
                 blocked -> "推理环境不可用或模型不匹配，剩余图片已安全停止。"
                 cancelAfterCurrent -> "已停止后续图片任务。"
@@ -595,7 +608,7 @@ private fun ClarityLabApp() {
                     actions = {
                         AssistChip(
                             onClick = {
-                                dialogMessage = "ClarityLab 在本机完成图片处理，不上传图片。当前版本 v0.1.14；Real-ESRGAN Anime 已支持 Vulkan/CPU 推理，其他模型仍在适配。"
+                                dialogMessage = "ClarityLab 在本机完成图片处理，不上传图片。当前版本 v0.2.0；Real-ESRGAN Anime 已支持 Vulkan/CPU 推理，其他模型仍在适配。"
                             },
                             label = { Text("纯本地") },
                             leadingIcon = {
@@ -641,17 +654,20 @@ private fun ClarityLabApp() {
                 policy = batchPolicy,
                 onPause = {
                     if (!isBatchPaused) {
+                        tilePauseGate.pause()
                         resumeSignal = CompletableDeferred()
                         isBatchPaused = true
                     }
                 },
                 onResume = {
                     isBatchPaused = false
+                    tilePauseGate.resume()
                     resumeSignal.complete(Unit)
                 },
                 onCancel = {
                     cancelAfterCurrent = true
                     isBatchPaused = false
+                    tilePauseGate.resume()
                     resumeSignal.complete(Unit)
                     if (batchJob == null) page = AppPage.RESULT
                 }
@@ -1173,7 +1189,7 @@ private fun BatchProcessingPage(
         LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
         Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = RoundedCornerShape(13.dp)) {
             Text(
-                "资源保护策略：每次只安排一个分块，核心尺寸 ${policy.tileCoreSize}px；暂停会在当前图片结束后生效。",
+                "资源保护策略：每次只运行一个分块，核心尺寸 ${policy.tileCoreSize}px；暂停会在当前分块完成后生效。",
                 modifier = Modifier.padding(12.dp),
                 color = MaterialTheme.colorScheme.onPrimaryContainer,
                 style = MaterialTheme.typography.bodySmall
@@ -1190,7 +1206,7 @@ private fun BatchProcessingPage(
             }
             Button(onClick = onCancel, modifier = Modifier.weight(1f)) { Text("取消剩余任务") }
         }
-        Text("暂停在当前图片处理完成后生效；取消会停止后续图片。", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
+        Text("暂停会等待当前 AI 分块完成；取消剩余任务会完成当前图片后停止后续图片。", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
     }
 }
 

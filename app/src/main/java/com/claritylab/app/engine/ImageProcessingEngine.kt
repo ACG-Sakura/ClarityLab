@@ -36,7 +36,9 @@ data class ImageProcessingRequest(
     val maxConcurrentTiles: Int = 1,
     val yieldBetweenTiles: Boolean = true,
     val onProgress: (Float) -> Unit = {},
-    val onInferenceStatus: (InferenceStatus) -> Unit = {}
+    val onInferenceStatus: (InferenceStatus) -> Unit = {},
+    /** Wait before dispatching the next native tile; never interrupts a tile already in JNI. */
+    val onTileBoundary: suspend () -> Unit = {}
 )
 
 enum class InferenceBackend(val displayName: String) {
@@ -395,6 +397,9 @@ class NcnnImageProcessingEngine(private val context: Context) : ImageProcessingE
                 rawOutput.setLength(rawBytes)
 
                 tiles.forEachIndexed { index, tile ->
+                    // A pause takes effect only at a safe boundary: the previous JNI
+                    // inference and its output write have completed before this gate.
+                    request.onTileBoundary()
                     coroutineContext.ensureActive()
                     val region = Rect(tile.x.readStart, tile.y.readStart, tile.x.readEnd, tile.y.readEnd)
                     val inputBitmap = decoder.decodeRegion(region, options)
@@ -435,6 +440,9 @@ class NcnnImageProcessingEngine(private val context: Context) : ImageProcessingE
                     } catch (error: UnsatisfiedLinkError) {
                         throw NativeBackendException("NCNN 分块推理 JNI 接口不可用：${error.message ?: "未知错误"}")
                     } ?: throw NativeBackendException("模型推理失败（第 ${index + 1} 块）。")
+                    // The native call is not interruptible. Observe cancellation as soon as it
+                    // returns, before allocating/copying the model's full tile output.
+                    coroutineContext.ensureActive()
                     totalTileInferenceNanos += (SystemClock.elapsedRealtimeNanos() - tileInferenceStarted).coerceAtLeast(0L)
                     completedTileCount++
                     if (completedTileCount == 1) {

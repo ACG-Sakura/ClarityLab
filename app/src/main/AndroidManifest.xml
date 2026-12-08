@@ -2,6 +2,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <!-- Intentionally no INTERNET or broad media-storage permission: the app is local-only. -->
     <application
+        android:name=".ClarityLabApplication"
         android:allowBackup="false"
         android:largeHeap="true"
         android:label="ClarityLab"

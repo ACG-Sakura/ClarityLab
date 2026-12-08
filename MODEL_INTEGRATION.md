@@ -1,4 +1,4 @@
-# Model integration notes — ClarityLab 0.1.14
+# Model integration notes — ClarityLab 0.2.0
 
 ## Model currently wired into the app
 
@@ -22,7 +22,7 @@
 9. The batch manager proceeds to the next image only after the current image has completed. Pause/cancel takes effect at image boundaries.
 10. A successful save copies the temporary PNG into Android MediaStore under `Pictures/ClarityLab`; only then is the temporary file deleted.
 
-## Backend diagnostics in 0.1.14
+## Backend diagnostics in 0.2.0
 
 - NCNN device types 0 (discrete), 1 (integrated) and 2 (virtual) may use the Vulkan path; type 3 (CPU) is treated as CPU-only and is never labelled GPU acceleration.
 - The processing page reports the selected backend attempt. It changes to “Vulkan GPU 正在推理” only after the first JNI tile call returns a valid non-null result; a Vulkan error changes the status to CPU with its reason.
@@ -50,7 +50,7 @@
 
 Before enabling another model, record its exact release/tag, model architecture, blob names, input/output normalization, scaling, denoise support, asset hashes and license terms. Do not reuse the anime model's preprocessing assumptions without verifying the model.
 
-## Batch limit and streaming output in 0.1.14
+## Batch limit and streaming output in 0.2.0
 
 - The Photo Picker, UI counter and accepted URI list all cap one batch at 10 unique images. The batch manager remains sequential.
 - Each model tile writes only its non-overlapping output core to a random-access RGBA canvas on disk. A streaming PNG writer reads one row at a time and emits 64 KiB IDAT chunks.
@@ -58,7 +58,7 @@ Before enabling another model, record its exact release/tag, model architecture,
 - The final full-size output Bitmap allocation and its heap-budget rejection have been removed. Tile working buffers remain bounded by the selected tile dimensions.
 
 
-## Output scale policy in 0.1.14
+## Output scale policy in 0.2.0
 
 The current native model remains a fixed 4× Real-ESRGAN Anime model. The app allows final output at 4×, 2× or 1×, where 2× and 1× are filtered downscales of the native 4× result. This does not reduce the NCNN model's underlying inference computation; it reduces output dimensions and disk-backed RGBA/PNG storage.
 
