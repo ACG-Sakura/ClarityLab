@@ -1,9 +1,18 @@
 # ClarityLab Android
 
-**Version:** `0.2.1`  
+**Version:** `0.2.2`  
 **Application ID:** `com.claritylab.app`  
 **Purpose:** Local Android image enhancement; first native model path is Real-ESRGAN x4plus-anime through NCNN.  
 **Target test device:** OnePlus Ace 5 Pro / Android 16 / 16 GB RAM.
+
+## What's new in 0.2.2
+
+- Advanced Android `versionCode` to `18` and `versionName` to `0.2.2`.
+- Re-samples thermal status and system/process memory headroom between horizontal tile bands, adapting the next band to 256 / 192 / 128 px cores while keeping processing serial and gap-free.
+- Detects low Java-heap headroom in addition to Android system low-memory signals; it does not claim to measure native/Vulkan memory.
+- Adds average tile preparation time, average tile output/write time, streaming PNG encoding time and the tile core sizes actually used to the result diagnostics.
+- Skips creation of the 4× alpha bitmap and alpha plane for fully opaque tiles; transparent tiles keep the previous alpha-preservation path.
+- Keeps the Real-ESRGAN Anime model, its native x4 inference and the 1×/2× filtered downscale behavior unchanged.
 
 ## What's new in 0.2.1
 
@@ -46,7 +55,7 @@
 
 - The home workbench, manual image type selection, multi-image Photo Picker (up to 10), thumbnails, full-screen zoom viewer and four denoise presets remain available.
 - Real image inference is currently enabled only for **Anime** category + **Real-ESRGAN Anime** model. Other model cards remain visible as “开发中” and cannot be selected until their own adapters are integrated.
-- One image is decoded and processed at a time. Tiles are sent serially, never concurrently. The tile core is selected before each image from Android thermal/memory signals (normal 256 px, moderate thermal pressure 192 px, severe thermal/low memory 128 px; context overlap 16 px).
+- One image is decoded and processed at a time. Tiles are sent serially, never concurrently. The tile core is re-selected between horizontal bands from Android thermal status and system/process memory headroom (normal 256 px, moderate thermal pressure 192 px, severe thermal/low memory 128 px; context overlap 16 px). The current band is never changed in-flight.
 - The model is a fixed x4 model. The 4× option uses its native output; 2× and 1× downsize the x4 result after tile inference. Lower output scales reduce final storage requirements but do not proportionally lower inference compute.
 - Output scale is checked against source pixel count (aspect ratio independent): 4× up to 5 MP, 2× up to 12 MP, 1× up to 30 MP. Above 30 MP is currently unsupported. A batch checks each image independently and skips only the image that exceeds its selected scale limit.
 - The app has no `INTERNET` permission. Model weights are packaged into the APK by the GitHub build workflow; the installed app does not download models or upload user images.
@@ -58,7 +67,7 @@
 - The displayed Vulkan device name comes from NCNN's Vulkan physical-device information. NCNN device type 3 (CPU) is never treated as GPU acceleration; types 0–2 are the discrete/integrated/virtual GPU paths.
 - The app reports Vulkan as the completed backend only if all tiles finish through the Vulkan-enabled NCNN path without triggering the handled CPU-retry path. This confirms the NCNN Vulkan path; NCNN can still place unsupported operators on CPU.
 - If Vulkan initialization/device discovery is unavailable, the task runs directly on CPU and reports that reason. If a Vulkan session/tile fails with a handled native error, ClarityLab discards the partial output and restarts that image on CPU.
-- Total elapsed time includes model preparation, decode, tile inference, output composition and PNG encoding. Average per-tile timing measures the full JNI call and data transfer, not only GPU kernel time.
+- Total elapsed time includes model preparation, decode, tile inference, output composition and PNG encoding. Average per-tile JNI timing measures the full JNI call and data transfer, not only GPU kernel time. Separate averages are also provided for decode/RGB-alpha preparation and tile output/downscale/raw-file writes, together with the whole-image PNG encoding time.
 
 - Real image processing and 4× dimensions were confirmed on the target phone with v0.1.10 (996 × 1280 → 3984 × 5120). The v0.1.11 diagnostic screen was validated on the target phone to verify the reported backend and GPU name; an image result alone does not prove Vulkan was used.
 - If Vulkan initialization or a native Vulkan tile fails with a handled backend error, the current image is restarted using NCNN CPU inference and the reason is included in the result diagnostics. A system kill, driver-level process crash or device reset cannot be guaranteed to recover automatically.
@@ -77,12 +86,12 @@ The project contains one development workflow:
 
 `.github/workflows/ClarityLab_Import_Bootstrap_Workflow.yml`
 
-1. Replace the repository's fixed-name workflow with `ClarityLab_0.2.1_Import_Bootstrap_Workflow.yml` from the BuildConfig package. Keep the filename inside GitHub exactly `ClarityLab_Import_Bootstrap_Workflow.yml` and commit this change first.
-2. Upload `ClarityLab_0.2.1_GitHub_Import.zip` to the root of `ACG-Sakura/ClarityLab` and commit it afterward.
+1. Replace the repository's fixed-name workflow with `ClarityLab_0.2.2_Import_Bootstrap_Workflow.yml` from the BuildConfig package. Keep the filename inside GitHub exactly `ClarityLab_Import_Bootstrap_Workflow.yml` and commit this change first.
+2. Upload `ClarityLab_0.2.2_GitHub_Import.zip` to the root of `ACG-Sakura/ClarityLab` and commit it afterward.
 3. The workflow validates the version, installs Android API 37.0, NDK `29.0.14206865` and CMake `3.31.6`.
 4. It downloads the NCNN `20260526` Android Vulkan package and verifies its published SHA-256.
 5. It downloads the full Ubuntu portable archive from the official Real-ESRGAN v0.2.5.0 release (not the small CLI-only archive), checks the archive size and ZIP integrity, then verifies the `realesrgan-x4plus-anime.param` and `.bin` files before staging them into APK assets.
-6. It runs `:app:testDebugUnitTest` and `:app:assembleDebug`, then uploads one artifact: `ClarityLab-0.2.1-Debug-APK`. The APK inside is `ClarityLab_0.2.1_Debug.apk`.
+6. It runs `:app:testDebugUnitTest` and `:app:assembleDebug`, then uploads one artifact: `ClarityLab-0.2.2-Debug-APK`. The APK inside is `ClarityLab_0.2.2_Debug.apk`.
 
 For a manual run, open Actions → **Import versioned ClarityLab ZIP and build Debug APK** → Run workflow. It selects the highest versioned import ZIP in the repository. The uploaded versioned ZIP is retained after source import, so the bot's follow-up commit does not trigger a duplicate build.
 

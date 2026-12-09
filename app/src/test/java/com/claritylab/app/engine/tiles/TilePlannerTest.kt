@@ -59,4 +59,49 @@ class TilePlannerTest {
         assertTrue(runCatching { TilePlanner.plan(100, 100, 0, 0) }.isFailure)
         assertTrue(runCatching { TilePlanner.plan(100, 100, 64, 64) }.isFailure)
     }
+    @Test
+    fun adaptivePlanCoversImageExactlyWhenTileSizeChangesBetweenBands() {
+        val sizes = listOf(256, 128, 192)
+        var providerCalls = 0
+        val width = 517
+        val height = 430
+        val tiles = TilePlanner.planAdaptive(
+            imageWidth = width,
+            imageHeight = height,
+            initialTileSize = 256,
+            overlap = 16
+        ) {
+            sizes[providerCalls++ % sizes.size]
+        }.toList()
+
+        val coverage = Array(height) { IntArray(width) }
+        tiles.forEach { tile ->
+            assertTrue(tile.coreWidth in 1..256)
+            assertTrue(tile.coreHeight in 1..256)
+            for (y in tile.y.coreStart until tile.y.coreEnd) {
+                for (x in tile.x.coreStart until tile.x.coreEnd) {
+                    coverage[y][x] += 1
+                }
+            }
+        }
+        assertTrue(coverage.all { row -> row.all { it == 1 } })
+        assertEquals(3, providerCalls)
+        assertTrue(tiles.any { it.coreHeight == 128 })
+    }
+
+    @Test
+    fun adaptivePlanSamplesTileSizeOncePerBandAndKeepsOverlapWithinImage() {
+        var calls = 0
+        val tiles = TilePlanner.planAdaptive(301, 320, 256, 16) {
+            calls++
+            if (calls == 1) 192 else 128
+        }.toList()
+
+        assertEquals(2, calls)
+        assertTrue(tiles.all { it.x.readStart >= 0 && it.y.readStart >= 0 })
+        assertTrue(tiles.all { it.x.readEnd <= 301 && it.y.readEnd <= 320 })
+        assertTrue(tiles.any { it.x.coreWidth == 128 })
+        assertTrue(tiles.any { it.y.coreHeight == 128 })
+    }
+
 }

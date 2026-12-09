@@ -1,3 +1,16 @@
+# ClarityLab development roadmap
+
+## v0.2.2 — adaptive performance and resource diagnostics
+
+- [x] Re-sample Android thermal status and process/system memory headroom between horizontal tile bands during long images.
+- [x] Adapt the next band's tile core size among 256 / 192 / 128 px while preserving gap-free output coverage and serial inference.
+- [x] Track per-image tile-size history and split decode/preparation, JNI inference, tile-output and PNG-encoding timings.
+- [x] Avoid allocating a 4× alpha bitmap/plane for tiles whose decoded pixels are fully opaque.
+- [x] Add unit coverage for adaptive tile coverage, changing band sizes and process-heap memory pressure.
+- [ ] Verify GitHub Actions unit tests and arm64 Debug APK build for v0.2.2.
+- [ ] On the OnePlus Ace 5 Pro, record repeated 2854 × 4096 runs: average JNI time, preparation/output time, PNG encode time, selected tile sizes, temperature and memory behavior.
+- [ ] Compare opaque JPEG and alpha PNG processing to ensure the alpha fast path preserves transparent-image output correctly.
+
 ## v0.2.1 — responsive batch cancellation
 
 - [x] Immediately show queued-task cancellation when “取消剩余任务” is tapped.
@@ -6,31 +19,7 @@
 - [x] Check cancellation during streamed PNG encoding and remove incomplete output.
 - [x] Preserve already completed image outputs.
 - [ ] Verify GitHub Actions unit tests and Debug APK build for v0.2.1.
-- [ ] Verify both cancellation actions on the OnePlus Ace 5 Pro during Vulkan processing and PNG encoding.
-
-# ClarityLab development roadmap
-
-## v0.1.14 — pixel-aware output sizing
-
-- [x] Add 1× final output using filtered downscaling from the native 4× result.
-- [x] Apply source-pixel limits independent of aspect ratio: 4× ≤5 MP, 2× ≤12 MP, 1× ≤30 MP.
-- [x] Reject images above 30 MP before starting inference.
-- [x] Skip only policy-blocked images while continuing the rest of a batch.
-- [x] Add boundary and aspect-ratio policy tests.
-- [ ] Verify the GitHub Actions unit-test and Debug APK build.
-- [ ] Test 1× / 2× / 4× output sizes and mixed-resolution batches on the OnePlus Ace 5 Pro.
-
-## v0.1.14 — batch cap and disk-backed output
-
-- [x] Limit one Photo Picker selection and batch to 10 unique images.
-- [x] Keep batch execution sequential and tile inference single-flight.
-- [x] Replace the full-resolution output Bitmap with a disk-backed RGBA canvas.
-- [x] Encode the final PNG scanline-by-scanline with bounded IDAT chunks.
-- [x] Check available cache-volume space before NCNN Vulkan enumeration/session initialization.
-- [x] Add unit tests for PNG dimensions, pixel channel order, alpha preservation and invalid backing-file length.
-- [ ] Verify Android Gradle + NDK Debug APK build in GitHub Actions.
-- [ ] Test 10-image batches and large-source images on the OnePlus Ace 5 Pro.
-- [ ] Record app peak memory, temporary storage use, output-encode time and thermal behavior.
+- [x] Verify both cancellation actions on the OnePlus Ace 5 Pro; user reports the controls work as expected.
 
 ## v0.2.0 — stability and safe processing controls
 
@@ -43,6 +32,28 @@
 - [ ] Verify EXIF orientation, color handling, alpha preservation and tile-edge seams with a representative device image set.
 - [ ] Compare CPU and Vulkan output, speed, memory, temperature and UI responsiveness on-device.
 - [ ] Verify GitHub Actions unit tests and Debug APK build for v0.2.0.
+
+## v0.1.14 — pixel-aware output sizing
+
+- [x] Add 1× final output using filtered downscaling from the native 4× result.
+- [x] Apply source-pixel limits independent of aspect ratio: 4× ≤5 MP, 2× ≤12 MP, 1× ≤30 MP.
+- [x] Reject images above 30 MP before starting inference.
+- [x] Skip only policy-blocked images while continuing the rest of a batch.
+- [x] Add boundary and aspect-ratio policy tests.
+- [ ] Verify the GitHub Actions unit-test and Debug APK build.
+- [ ] Test 1× / 2× / 4× output sizes and mixed-resolution batches on the OnePlus Ace 5 Pro.
+
+## v0.1.13 — batch cap and disk-backed output
+
+- [x] Limit one Photo Picker selection and batch to 10 unique images.
+- [x] Keep batch execution sequential and tile inference single-flight.
+- [x] Replace the full-resolution output Bitmap with a disk-backed RGBA canvas.
+- [x] Encode the final PNG scanline-by-scanline with bounded IDAT chunks.
+- [x] Check available cache-volume space before NCNN Vulkan enumeration/session initialization.
+- [x] Add unit tests for PNG dimensions, pixel channel order, alpha preservation and invalid backing-file length.
+- [ ] Verify Android Gradle + NDK Debug APK build in GitHub Actions.
+- [ ] Test 10-image batches and large-source images on the OnePlus Ace 5 Pro.
+- [ ] Record app peak memory, temporary storage use, output-encode time and thermal behavior.
 
 ## v0.3.0 — add another anime model
 

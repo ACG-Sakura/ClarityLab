@@ -1,4 +1,4 @@
-# Model integration notes — ClarityLab 0.2.1
+# Model integration notes — ClarityLab 0.2.2
 
 ## Model currently wired into the app
 
@@ -22,11 +22,12 @@
 9. The batch manager proceeds to the next image only after the current image has completed. Pause/cancel takes effect at image boundaries.
 10. A successful save copies the temporary PNG into Android MediaStore under `Pictures/ClarityLab`; only then is the temporary file deleted.
 
-## Backend diagnostics in 0.2.1
+## Backend diagnostics in 0.2.2
 
 - NCNN device types 0 (discrete), 1 (integrated) and 2 (virtual) may use the Vulkan path; type 3 (CPU) is treated as CPU-only and is never labelled GPU acceleration.
 - The processing page reports the selected backend attempt. It changes to “Vulkan GPU 正在推理” only after the first JNI tile call returns a valid non-null result; a Vulkan error changes the status to CPU with its reason.
 - The result page records the backend path that completed the whole image, the Vulkan device name when the Vulkan path completed, any CPU fallback/direct-CPU reason, total end-to-end image processing time, successful tile count and average JNI tile-call time.
+- It also records average time for region decode/RGB-alpha preparation, tile output conversion/downscale/raw-file writes, PNG encoding, and the core tile sizes actually selected for the image. These timings separate the main managed stages from the full JNI call (including JNI data transfer and model execution).
 - Average tile time wraps the complete `nativeProcessTile()` JNI call, including Java/Kotlin-to-native byte transfer, NCNN input setup, model execution, output packing and return transfer. It is not a GPU-kernel-only benchmark.
 - “Vulkan GPU” means the NCNN Vulkan compute path completed the image without a handled error and without CPU retry. NCNN may still run operators on CPU when an operator has no Vulkan implementation; this status does not claim that every operator ran on GPU.
 - A successful Vulkan run is a backend-path confirmation, not a long-duration thermal/stability certification. Real-device stress testing is still required.
@@ -35,7 +36,7 @@
 
 - Only the anime category and this one model are enabled. Real-CUGAN, Waifu2x, general Real-ESRGAN, GFPGAN and CodeFormer remain disabled until their adapters and model files are integrated.
 - Only `arm64-v8a` is packaged in this development build. NCNN Vulkan physical-device type 0 (discrete), 1 (integrated) and 2 (virtual) are shown as Vulkan GPU paths; type 3 (CPU/software Vulkan device) is deliberately treated as CPU so the UI does not claim GPU acceleration.
-- Tile size is selected once before each image from Android thermal/memory signals. The native operation is serial; live per-tile thermal re-planning is not yet implemented.
+- In 0.2.2, tile size is sampled once per horizontal band from Android thermal status plus system and process-heap memory headroom. The band size is fixed before that band starts, so an in-flight tile is never resized or interrupted. The next band can use 256, 192 or 128 px cores; overlap remains 16 px and native inference remains serial. This is a load-control heuristic, not a GPU utilization meter or a promise of shorter total processing time.
 - A native inference call cannot be interrupted safely mid-tile. Cancellation and pause are handled at completed tile/image boundaries as appropriate.
 - Vulkan CPU fallback handles ordinary native initialization/inference errors but cannot guarantee recovery from process death or a driver/system reset.
 - The final output is assembled through a temporary raw RGBA file and streamed PNG encoding rather than a full output Bitmap. This trades high peak managed-heap usage for temporary storage usage. The preflight requires free space of approximately twice the raw RGBA canvas size plus 64 MiB; very large images can still be rejected when device storage is low. PNG encoding also adds disk I/O and may take additional time.

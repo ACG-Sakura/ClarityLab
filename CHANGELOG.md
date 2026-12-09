@@ -1,3 +1,15 @@
+## 0.2.2 — 2026-12-09
+
+- Advanced Android `versionCode` from 17 to 18 and `versionName` from 0.2.1 to 0.2.2.
+- Replaced the fixed per-image tile list with lazy, adaptive horizontal-band planning. Android thermal status and memory headroom are sampled again between bands, and the next band's core tiles can move between 256, 192 and 128 px without gaps or overlaps.
+- Extended low-memory detection to include this process's remaining Java heap headroom as well as Android's system low-memory flag, available system memory and system threshold. This is a conservative scheduling signal; it does not measure native or Vulkan allocations.
+- Added detailed per-image timings for region decode/RGB-alpha preparation, native JNI tile calls, tile output conversion/downscale/raw-file writes and streaming PNG encoding.
+- Added a result-page summary of the core tile sizes used and the new timing breakdown, making performance tests easier to compare.
+- Added an opaque-tile fast path: if the decoded tile contains no non-opaque pixels, the engine no longer creates a 4× alpha Bitmap or alpha pixel plane; transparent tiles retain the prior 4× alpha-resampling path.
+- Added unit tests for adaptive tile-plan coverage when tile sizes change between bands and for process-heap/system-memory pressure selection.
+- No model weights, NCNN native code, output scale limits, or inference model were changed. Adaptive sizing is sampled between horizontal bands, not during an in-flight tile.
+- GitHub Actions and target-phone validation are still required; no APK build or device performance improvement is claimed in this source package.
+
 ## 0.2.1 — 2026-12-08
 
 - Bumped Android `versionCode` from 16 to 17 and `versionName` from 0.2.0 to 0.2.1.

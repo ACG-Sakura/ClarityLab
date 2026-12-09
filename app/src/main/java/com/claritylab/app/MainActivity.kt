@@ -474,6 +474,12 @@ private fun ClarityLabApp() {
                                 tileOverlap = livePolicy.tileOverlap,
                                 maxConcurrentTiles = livePolicy.maxConcurrentTiles,
                                 yieldBetweenTiles = livePolicy.yieldBetweenTiles,
+                                tilePolicyProvider = { DeviceResourcePolicy.current(context) },
+                                onTilePolicyChanged = { updatedPolicy ->
+                                    scope.launch(Dispatchers.Main.immediate) {
+                                        batchPolicy = updatedPolicy
+                                    }
+                                },
                                 onProgress = { fraction ->
                                     scope.launch(Dispatchers.Main.immediate) {
                                         val latest = batchTasks.getOrNull(index) ?: return@launch
@@ -1377,6 +1383,16 @@ private fun BatchTaskRow(index: Int, task: BatchTask) {
                 task.inferenceDiagnostics?.let { diagnostics ->
                     Text(
                         "总耗时 ${formatElapsed(diagnostics.totalElapsedMillis)} · ${diagnostics.tileCount} 个分块 · 平均单块 JNI 推理 ${diagnostics.averageTileInferenceMillis} ms",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.secondary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        "核心块 ${diagnostics.tileCoreSizes.joinToString("/").ifBlank { "—" }} px · " +
+                            "平均预处理 ${diagnostics.averageTilePreparationMillis} ms · " +
+                            "平均后处理 ${diagnostics.averageTileOutputMillis} ms · " +
+                            "PNG 编码 ${formatElapsed(diagnostics.pngEncodeElapsedMillis)}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.secondary,
                         maxLines = 2,

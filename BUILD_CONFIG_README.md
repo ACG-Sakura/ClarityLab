@@ -1,10 +1,10 @@
-# ClarityLab v0.2.1 build configuration
+# ClarityLab v0.2.2 build configuration
 
 The fixed workflow path inside GitHub remains:
 
 `.github/workflows/ClarityLab_Import_Bootstrap_Workflow.yml`
 
-The downloadable standalone workflow is versioned as `ClarityLab_0.2.1_Import_Bootstrap_Workflow.yml`. Copy it into GitHub using the fixed repository filename shown above.
+The downloadable standalone workflow is versioned as `ClarityLab_0.2.2_Import_Bootstrap_Workflow.yml`. Copy it into GitHub using the fixed repository filename shown above.
 
 ## What this workflow does
 
@@ -19,13 +19,13 @@ The app source in this release compiles the JNI bridge with C++ exceptions and R
 6. Downloads the full portable Ubuntu bundle from the official `xinntao/Real-ESRGAN` release `v0.2.5.0`. This is intentionally different from the small CLI-only archive in `xinntao/Real-ESRGAN-ncnn-vulkan` release `v0.2.0` that caused the previous failure.
 7. Checks ZIP integrity and a minimum archive-size guard, then verifies that both `realesrgan-x4plus-anime.param` and `realesrgan-x4plus-anime.bin` exist and are non-empty before staging them into app assets. If they are missing, the log prints the `.param`/`.bin` entries found instead of failing later with an empty `cp` path.
 8. Runs unit tests and builds one `arm64-v8a` Debug APK. It does not generate an unsigned Release APK.
-9. Uploads `ClarityLab_0.2.1_Debug.apk` as artifact `ClarityLab-0.2.1-Debug-APK`.
+9. Uploads `ClarityLab_0.2.2_Debug.apk` as artifact `ClarityLab-0.2.2-Debug-APK`.
 
 ## Upload procedure
 
 - Replace `.github/workflows/ClarityLab_Import_Bootstrap_Workflow.yml` with the versioned standalone workflow file; do not change the filename inside GitHub.
 - Commit that workflow update first.
-- Upload `ClarityLab_0.2.1_GitHub_Import.zip` to the repository root and commit it afterward.
+- Upload `ClarityLab_0.2.2_GitHub_Import.zip` to the repository root and commit it afterward.
 - Do not upload BuildConfig ZIP or the regular Source ZIP as the source-import ZIP.
 
 `android-ci.yml` and `release-build.yml` are intentionally not included. Development builds are handled by this single importer workflow; release signing will be added when the app is ready for release.
@@ -40,7 +40,7 @@ The generated Gradle Wrapper JAR is not included; use installed Gradle 9.5.0 or 
 
 ## Diagnostics carried forward
 
-The application reports the NCNN Vulkan physical-device name and type, live backend state, direct CPU selection or CPU fallback reason, total per-image processing time, tile count and average full JNI tile-call duration. NCNN CPU device type 3 is not labelled as GPU acceleration. The UI only calls Vulkan active after the first native tile call succeeds. The native GPU name query uses `ncnn::get_gpu_info(gpuId).device_name()`.
+The application reports the NCNN Vulkan physical-device name and type, live backend state, direct CPU selection or CPU fallback reason, total per-image processing time, tile count and average full JNI tile-call duration. v0.2.2 adds average region decode/RGB-alpha preparation time, average tile output/downscale/raw-file write time, PNG encoding duration and the core tile sizes used. NCNN CPU device type 3 is not labelled as GPU acceleration. The UI only calls Vulkan active after the first native tile call succeeds. The native GPU name query uses `ncnn::get_gpu_info(gpuId).device_name()`.
 
 ## Included application behavior
 
@@ -55,3 +55,11 @@ The app exposes 1×, 2× and 4× final output with source-pixel limits that do n
 - “取消全部任务” asks for confirmation, marks queued images cancelled immediately and requests safe-boundary cancellation of the active image.
 - NCNN/JNI inference already in flight is allowed to return; cancellation is then checked before another native tile starts and during streamed PNG encoding.
 - Incomplete temporary PNG/RGBA output is removed. Results from already completed images remain saveable.
+
+
+## Adaptive resource scheduling in v0.2.2
+
+- Memory pressure includes Android's low-memory flag, available system memory versus the system threshold (with a 512 MiB conservative floor), and remaining Java heap headroom. It does not expose or estimate NCNN/Vulkan native allocation totals.
+- Tile size is sampled at the beginning of each horizontal band. The band is tiled using one consistent core size; the following band can use a smaller or larger permitted size if thermal or memory conditions have changed. The 16 px input overlap and one-tile-at-a-time execution remain unchanged.
+- The benchmark timings should be compared only for equivalent source dimensions, output scale, model, backend and phone thermal state. JNI timing includes data transfer and native model work, not only GPU kernels.
+- The opaque-tile fast path skips the x4 alpha plane only after checking every decoded pixel alpha. If any pixel is not fully opaque, the previous resampled-alpha preservation path is used.

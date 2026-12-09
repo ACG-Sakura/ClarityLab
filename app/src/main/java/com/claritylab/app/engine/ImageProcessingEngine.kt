@@ -39,6 +39,10 @@ data class ImageProcessingRequest(
     val onInferenceStatus: (InferenceStatus) -> Unit = {},
     /** Wait before dispatching the next native tile; never interrupts a tile already in JNI. */
     val onTileBoundary: suspend () -> Unit = {},
+    /** Re-sampled between horizontal tile bands so thermal/memory changes affect long images. */
+    val tilePolicyProvider: (() -> TileExecutionPolicy)? = null,
+    /** Publishes the live tile policy to the processing UI. */
+    val onTilePolicyChanged: (TileExecutionPolicy) -> Unit = {},
     /** Cooperative cancellation check used after native calls and during PNG encoding. */
     val checkCancelled: () -> Unit = {}
 )
@@ -67,7 +71,15 @@ data class InferenceDiagnostics(
     val cpuReason: String?,
     val totalElapsedMillis: Long,
     val tileCount: Int,
-    val averageTileInferenceMillis: Long
+    val averageTileInferenceMillis: Long,
+    /** Decode, RGB conversion and optional transparent-alpha preparation per tile. */
+    val averageTilePreparationMillis: Long = 0L,
+    /** Output cropping, optional downscale and RGBA disk write per tile. */
+    val averageTileOutputMillis: Long = 0L,
+    /** Whole-image streaming PNG encoding duration. */
+    val pngEncodeElapsedMillis: Long = 0L,
+    /** Core tile sizes actually used, sorted and deduplicated. */
+    val tileCoreSizes: List<Int> = emptyList()
 ) {
     fun toStatus(): InferenceStatus = InferenceStatus(
         backend = backend,
@@ -80,10 +92,19 @@ data class InferenceDiagnostics(
 
 private data class InferenceRunStats(
     val tileCount: Int,
-    val totalTileInferenceNanos: Long
+    val totalTileInferenceNanos: Long,
+    val totalTilePreparationNanos: Long,
+    val totalTileOutputNanos: Long,
+    val pngEncodeNanos: Long,
+    val tileCoreSizes: List<Int>
 ) {
-    val averageTileInferenceMillis: Long
-        get() = if (tileCount == 0) 0L else totalTileInferenceNanos / tileCount / 1_000_000L
+    private fun averageMillis(totalNanos: Long): Long =
+        if (tileCount == 0) 0L else totalNanos / tileCount / 1_000_000L
+
+    val averageTileInferenceMillis: Long get() = averageMillis(totalTileInferenceNanos)
+    val averageTilePreparationMillis: Long get() = averageMillis(totalTilePreparationNanos)
+    val averageTileOutputMillis: Long get() = averageMillis(totalTileOutputNanos)
+    val pngEncodeElapsedMillis: Long get() = pngEncodeNanos / 1_000_000L
 }
 
 sealed interface EngineResult {
@@ -100,6 +121,7 @@ sealed interface EngineResult {
 
 private class NativeBackendException(message: String) : Exception(message)
 private class OutputScaleLimitException(message: String) : Exception(message)
+private data class PreparedRgbTile(val bytes: ByteArray, val hasTransparency: Boolean)
 
 /**
  * First real inference backend: official Real-ESRGAN x4plus-anime NCNN model.
@@ -227,7 +249,11 @@ class NcnnImageProcessingEngine(private val context: Context) : ImageProcessingE
                         cpuReason = cpuReason,
                         totalElapsedMillis = totalElapsedMillis,
                         tileCount = stats.tileCount,
-                        averageTileInferenceMillis = stats.averageTileInferenceMillis
+                        averageTileInferenceMillis = stats.averageTileInferenceMillis,
+                        averageTilePreparationMillis = stats.averageTilePreparationMillis,
+                        averageTileOutputMillis = stats.averageTileOutputMillis,
+                        pngEncodeElapsedMillis = stats.pngEncodeElapsedMillis,
+                        tileCoreSizes = stats.tileCoreSizes
                     )
 
                     val denoiseWarning = if (request.denoiseStrength > 0f) {
@@ -361,12 +387,30 @@ class NcnnImageProcessingEngine(private val context: Context) : ImageProcessingE
                 ?: throw IllegalStateException("临时输出目录无效。")
             ensureCacheCapacity(cacheDirectory, rawBytes)
 
-            val tiles = TilePlanner.plan(
+            // Tile geometry is generated lazily. The policy is refreshed once per
+            // horizontal band so rising thermal or memory pressure can reduce the
+            // next band's core size without changing an in-flight tile.
+            var activePolicy = TileExecutionPolicy(
+                tileCoreSize = request.tileSize,
+                tileOverlap = request.tileOverlap,
+                maxConcurrentTiles = request.maxConcurrentTiles,
+                yieldBetweenTiles = request.yieldBetweenTiles
+            )
+            val observedTileCoreSizes = sortedSetOf<Int>()
+            val tiles = TilePlanner.planAdaptive(
                 imageWidth = sourceWidth,
                 imageHeight = sourceHeight,
-                tileSize = request.tileSize,
+                initialTileSize = request.tileSize,
                 overlap = request.tileOverlap
-            )
+            ) {
+                activePolicy = request.tilePolicyProvider?.invoke() ?: activePolicy
+                if (activePolicy.maxConcurrentTiles != 1) {
+                    throw IllegalStateException("当前移动端推理固定为单分块串行执行。")
+                }
+                observedTileCoreSizes += activePolicy.tileCoreSize
+                request.onTilePolicyChanged(activePolicy)
+                activePolicy.tileCoreSize
+            }
             val rawFile = File(cacheDirectory, outputFile.nameWithoutExtension + ".rgba.tmp")
             rawOutputFile = rawFile
 
@@ -399,51 +443,50 @@ class NcnnImageProcessingEngine(private val context: Context) : ImageProcessingE
             }
 
             var completedTileCount = 0
+            var nextTileNumber = 0
+            var completedCorePixels = 0L
+            val totalSourcePixels = sourceWidth.toLong() * sourceHeight.toLong()
+            var totalTilePreparationNanos = 0L
             var totalTileInferenceNanos = 0L
+            var totalTileOutputNanos = 0L
+            var pngEncodeNanos = 0L
             val options = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
 
             RandomAccessFile(rawFile, "rw").use { rawOutput ->
                 // Pre-size the backing file. Each tile writes only its disjoint core.
                 rawOutput.setLength(rawBytes)
 
-                tiles.forEachIndexed { index, tile ->
+                tiles.forEach { tile ->
+                    nextTileNumber++
+                    val tileNumber = nextTileNumber
                     // A pause takes effect only at a safe boundary: the previous JNI
                     // inference and its output write have completed before this gate.
                     request.onTileBoundary()
                     request.checkCancelled()
                     coroutineContext.ensureActive()
+
+                    val tilePreparationStarted = SystemClock.elapsedRealtimeNanos()
                     val region = Rect(tile.x.readStart, tile.y.readStart, tile.x.readEnd, tile.y.readEnd)
                     val inputBitmap = decoder.decodeRegion(region, options)
-                        ?: throw IllegalStateException("图片分块读取失败（第 ${index + 1} 块）。")
+                        ?: throw IllegalStateException("图片分块读取失败（第 $tileNumber 块）。")
                     val inputWidth = inputBitmap.width
                     val inputHeight = inputBitmap.height
-                    val argb = IntArray(inputWidth * inputHeight)
-                    inputBitmap.getPixels(argb, 0, inputWidth, 0, 0, inputWidth, inputHeight)
-
-                    // Preserve alpha separately. The AI model itself receives RGB only.
-                    val alphaBitmapX4 = Bitmap.createScaledBitmap(
-                        inputBitmap,
-                        inputWidth * MODEL_SCALE,
-                        inputHeight * MODEL_SCALE,
-                        true
-                    )
-                    val alphaPixelsX4 = IntArray(inputWidth * MODEL_SCALE * inputHeight * MODEL_SCALE)
-                    alphaBitmapX4.getPixels(
-                        alphaPixelsX4, 0, inputWidth * MODEL_SCALE,
-                        0, 0, inputWidth * MODEL_SCALE, inputHeight * MODEL_SCALE
-                    )
-                    alphaBitmapX4.recycle()
-                    inputBitmap.recycle()
-
-                    val rgb = ByteArray(inputWidth * inputHeight * 3)
-                    var sourceOffset = 0
-                    var rgbOffset = 0
-                    while (sourceOffset < argb.size) {
-                        val pixel = argb[sourceOffset++]
-                        rgb[rgbOffset++] = ((pixel shr 16) and 0xff).toByte()
-                        rgb[rgbOffset++] = ((pixel shr 8) and 0xff).toByte()
-                        rgb[rgbOffset++] = (pixel and 0xff).toByte()
+                    val preparedInput = try {
+                        // Drop the temporary source ARGB array before creating the
+                        // optional 4x alpha buffer. Opaque tiles need no alpha buffer.
+                        val rgbInput = prepareRgbTile(inputBitmap)
+                        val alphaPixelsX4 = if (rgbInput.hasTransparency) {
+                            prepareScaledAlphaPixels(inputBitmap)
+                        } else {
+                            null
+                        }
+                        Pair(rgbInput.bytes, alphaPixelsX4)
+                    } finally {
+                        if (!inputBitmap.isRecycled) inputBitmap.recycle()
                     }
+                    val rgb = preparedInput.first
+                    val alphaPixelsX4 = preparedInput.second
+                    totalTilePreparationNanos += (SystemClock.elapsedRealtimeNanos() - tilePreparationStarted).coerceAtLeast(0L)
 
                     // Avoid dispatching another native tile if cancellation arrived while
                     // the current tile's input buffers were being prepared.
@@ -453,7 +496,7 @@ class NcnnImageProcessingEngine(private val context: Context) : ImageProcessingE
                         NcnnNative.nativeProcessTile(session, rgb, inputWidth, inputHeight)
                     } catch (error: UnsatisfiedLinkError) {
                         throw NativeBackendException("NCNN 分块推理 JNI 接口不可用：${error.message ?: "未知错误"}")
-                    } ?: throw NativeBackendException("模型推理失败（第 ${index + 1} 块）。")
+                    } ?: throw NativeBackendException("模型推理失败（第 $tileNumber 块）。")
                     // The native call is not interruptible. Observe cancellation as soon as it
                     // returns, before allocating/copying the model's full tile output.
                     coroutineContext.ensureActive()
@@ -472,11 +515,12 @@ class NcnnImageProcessingEngine(private val context: Context) : ImageProcessingE
                         )
                     }
 
+                    val tileOutputStarted = SystemClock.elapsedRealtimeNanos()
                     val modelWidth = inputWidth * MODEL_SCALE
                     val modelHeight = inputHeight * MODEL_SCALE
                     val expectedBytes = modelWidth.toLong() * modelHeight.toLong() * 3L
                     if (expectedBytes > Int.MAX_VALUE || modelOutput.size.toLong() != expectedBytes) {
-                        throw NativeBackendException("模型输出尺寸异常（第 ${index + 1} 块）。")
+                        throw NativeBackendException("模型输出尺寸异常（第 $tileNumber 块）。")
                     }
 
                     val cropLeft = tile.x.cropBeforeOutput(MODEL_SCALE)
@@ -492,7 +536,9 @@ class NcnnImageProcessingEngine(private val context: Context) : ImageProcessingE
                             val red = modelOutput[byteIndex].toInt() and 0xff
                             val green = modelOutput[byteIndex + 1].toInt() and 0xff
                             val blue = modelOutput[byteIndex + 2].toInt() and 0xff
-                            val alpha = (alphaPixelsX4[(cropTop + y) * modelWidth + cropLeft + x] ushr 24) and 0xff
+                            val alpha = alphaPixelsX4
+                                ?.get((cropTop + y) * modelWidth + cropLeft + x)
+                                ?.ushr(24)?.and(0xff) ?: 0xff
                             corePixelsX4[targetIndex++] = (alpha shl 24) or (red shl 16) or (green shl 8) or blue
                         }
                     }
@@ -546,17 +592,21 @@ class NcnnImageProcessingEngine(private val context: Context) : ImageProcessingE
                             if (!coreBitmapX4.isRecycled) coreBitmapX4.recycle()
                         }
                     }
+                    totalTileOutputNanos += (SystemClock.elapsedRealtimeNanos() - tileOutputStarted).coerceAtLeast(0L)
 
-                    // Reserve the last 5% for disk-backed PNG encoding.
-                    val progress = 0.95f * (index + 1).toFloat() / tiles.size.toFloat()
-                    withContext(Dispatchers.Main.immediate) { request.onProgress(progress) }
-                    if (request.yieldBetweenTiles) yield()
+                    completedCorePixels += tile.coreWidth.toLong() * tile.coreHeight.toLong()
+                    // Pixel-area progress remains monotonic even when the tile size
+                    // changes between bands and the total tile count is not known ahead.
+                    val progress = 0.95f * completedCorePixels.toFloat() / totalSourcePixels.toFloat()
+                    withContext(Dispatchers.Main.immediate) { request.onProgress(progress.coerceIn(0f, 0.95f)) }
+                    if (activePolicy.yieldBetweenTiles) yield()
                 }
                 rawOutput.fd.sync()
             }
 
             coroutineContext.ensureActive()
             request.checkCancelled()
+            val pngEncodeStarted = SystemClock.elapsedRealtimeNanos()
             StreamingPngEncoder.encode(
                 rgbaFile = rawFile,
                 pngFile = outputFile,
@@ -567,19 +617,58 @@ class NcnnImageProcessingEngine(private val context: Context) : ImageProcessingE
                     request.checkCancelled()
                 }
             )
+            pngEncodeNanos = (SystemClock.elapsedRealtimeNanos() - pngEncodeStarted).coerceAtLeast(0L)
             coroutineContext.ensureActive()
             request.checkCancelled()
             withContext(Dispatchers.Main.immediate) { request.onProgress(1f) }
 
             return InferenceRunStats(
                 tileCount = completedTileCount,
-                totalTileInferenceNanos = totalTileInferenceNanos
+                totalTileInferenceNanos = totalTileInferenceNanos,
+                totalTilePreparationNanos = totalTilePreparationNanos,
+                totalTileOutputNanos = totalTileOutputNanos,
+                pngEncodeNanos = pngEncodeNanos,
+                tileCoreSizes = observedTileCoreSizes.toList()
             )
         } finally {
             if (session != 0L) runCatching { NcnnNative.nativeDestroySession(session) }
             rawOutputFile?.delete()
             decoder.recycle()
             inputStream.close()
+        }
+    }
+
+    /** Extract model RGB and note whether any source pixel actually needs alpha preservation. */
+    private fun prepareRgbTile(inputBitmap: Bitmap): PreparedRgbTile {
+        val width = inputBitmap.width
+        val height = inputBitmap.height
+        val sourcePixels = IntArray(width * height)
+        inputBitmap.getPixels(sourcePixels, 0, width, 0, 0, width, height)
+
+        val rgb = ByteArray(sourcePixels.size * 3)
+        var hasTransparency = false
+        var rgbOffset = 0
+        for (pixel in sourcePixels) {
+            val alpha = (pixel ushr 24) and 0xff
+            if (alpha != 0xff) hasTransparency = true
+            rgb[rgbOffset++] = ((pixel shr 16) and 0xff).toByte()
+            rgb[rgbOffset++] = ((pixel shr 8) and 0xff).toByte()
+            rgb[rgbOffset++] = (pixel and 0xff).toByte()
+        }
+        return PreparedRgbTile(rgb, hasTransparency)
+    }
+
+    /** Build the x4 alpha plane only for tiles that contain at least one non-opaque pixel. */
+    private fun prepareScaledAlphaPixels(inputBitmap: Bitmap): IntArray {
+        val scaledWidth = inputBitmap.width * MODEL_SCALE
+        val scaledHeight = inputBitmap.height * MODEL_SCALE
+        val scaledBitmap = Bitmap.createScaledBitmap(inputBitmap, scaledWidth, scaledHeight, true)
+        try {
+            return IntArray(scaledWidth * scaledHeight).also { pixels ->
+                scaledBitmap.getPixels(pixels, 0, scaledWidth, 0, 0, scaledWidth, scaledHeight)
+            }
+        } finally {
+            if (scaledBitmap !== inputBitmap && !scaledBitmap.isRecycled) scaledBitmap.recycle()
         }
     }
 

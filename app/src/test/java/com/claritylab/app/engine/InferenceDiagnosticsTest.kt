@@ -77,4 +77,26 @@ class InferenceDiagnosticsTest {
         assertTrue(isHardwareVulkanDevice(gpuCount = 1, gpuType = 2))
     }
 
+    @Test
+    fun diagnosticsExposeBreakdownForPerformanceProfiling() {
+        val diagnostics = InferenceDiagnostics(
+            backend = InferenceBackend.VULKAN,
+            deviceName = "Adreno Test GPU",
+            vulkanAttempted = true,
+            cpuReason = null,
+            totalElapsedMillis = 90_000L,
+            tileCount = 100,
+            averageTileInferenceMillis = 800L,
+            averageTilePreparationMillis = 12L,
+            averageTileOutputMillis = 30L,
+            pngEncodeElapsedMillis = 4_000L,
+            tileCoreSizes = listOf(128, 192, 256)
+        )
+
+        assertEquals(12L, diagnostics.averageTilePreparationMillis)
+        assertEquals(30L, diagnostics.averageTileOutputMillis)
+        assertEquals(4_000L, diagnostics.pngEncodeElapsedMillis)
+        assertEquals(listOf(128, 192, 256), diagnostics.tileCoreSizes)
+    }
+
 }

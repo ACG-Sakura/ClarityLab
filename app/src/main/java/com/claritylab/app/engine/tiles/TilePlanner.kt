@@ -50,6 +50,53 @@ object TilePlanner {
         }
     }
 
+    /**
+     * Lazily plans a gap-free image using a fresh core size for each horizontal band.
+     * The provider is sampled only after the previous band has completed, allowing
+     * thermal and memory pressure changes to affect the next band without changing
+     * tile geometry that is already being processed.
+     */
+    fun planAdaptive(
+        imageWidth: Int,
+        imageHeight: Int,
+        initialTileSize: Int,
+        overlap: Int,
+        tileSizeForNextBand: () -> Int
+    ): Sequence<TileRegion> = sequence {
+        require(imageWidth > 0) { "imageWidth must be positive" }
+        require(imageHeight > 0) { "imageHeight must be positive" }
+        require(initialTileSize > 0) { "initialTileSize must be positive" }
+        require(overlap >= 0) { "overlap cannot be negative" }
+
+        var coreTop = 0
+        while (coreTop < imageHeight) {
+            val tileSize = tileSizeForNextBand()
+            require(tileSize > 0) { "adaptive tile size must be positive" }
+            require(overlap < tileSize) { "overlap must be smaller than adaptive tile size" }
+            val coreBottom = minOf(imageHeight.toLong(), coreTop.toLong() + tileSize.toLong()).toInt()
+            val yAxis = AxisTile(
+                coreStart = coreTop,
+                coreEnd = coreBottom,
+                readStart = maxOf(0, coreTop - overlap),
+                readEnd = minOf(imageHeight, coreBottom + overlap)
+            )
+
+            var coreLeft = 0
+            while (coreLeft < imageWidth) {
+                val coreRight = minOf(imageWidth.toLong(), coreLeft.toLong() + tileSize.toLong()).toInt()
+                val xAxis = AxisTile(
+                    coreStart = coreLeft,
+                    coreEnd = coreRight,
+                    readStart = maxOf(0, coreLeft - overlap),
+                    readEnd = minOf(imageWidth, coreRight + overlap)
+                )
+                yield(TileRegion(x = xAxis, y = yAxis))
+                coreLeft = coreRight
+            }
+            coreTop = coreBottom
+        }
+    }
+
     private fun axisTiles(length: Int, tileSize: Int, overlap: Int): List<AxisTile> {
         val tiles = mutableListOf<AxisTile>()
         var coreStart = 0
