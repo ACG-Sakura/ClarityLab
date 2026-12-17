@@ -147,6 +147,13 @@ jobs:
           test -f "$NCNN_ROOT/arm64-v8a/lib/cmake/ncnn/ncnnConfig.cmake"
           echo "ncnn_root=$NCNN_ROOT" >> "$GITHUB_OUTPUT"
           echo "NCNN CMake package found at: $NCNN_CONFIG"
+          NCNN_LICENSE="$(find "$NCNN_ROOT" -maxdepth 2 -type f \( -iname 'LICENSE.txt' -o -iname 'LICENSE' \) -print -quit)"
+          if [[ -z "$NCNN_LICENSE" ]]; then
+            echo 'The pinned NCNN package did not contain its license notice.'
+            exit 1
+          fi
+          mkdir -p app/src/main/assets/licenses
+          cp "$NCNN_LICENSE" app/src/main/assets/licenses/NCNN_LICENSE.txt
 
       - name: Download official Real-ESRGAN Anime model package
         shell: bash
@@ -170,7 +177,10 @@ jobs:
           unzip -t "$MODEL_ARCHIVE"
           echo "Model bundle SHA-256: $(sha256sum "$MODEL_ARCHIVE" | cut -d ' ' -f 1)"
 
-          mkdir -p "$MODEL_ROOT" app/src/main/assets/models/realesrgan_anime
+          mkdir -p "$MODEL_ROOT" app/src/main/assets/models/realesrgan_anime app/src/main/assets/licenses
+          curl --fail --location --retry 3 --retry-delay 2 \
+            'https://raw.githubusercontent.com/xinntao/Real-ESRGAN/v0.2.5.0/LICENSE' \
+            --output app/src/main/assets/licenses/REALESRGAN_MODEL_LICENSE.txt
           unzip -q "$MODEL_ARCHIVE" -d "$MODEL_ROOT"
           PARAM_FILE="$(find "$MODEL_ROOT" -type f -name 'realesrgan-x4plus-anime.param' -print -quit)"
           BIN_FILE="$(find "$MODEL_ROOT" -type f -name 'realesrgan-x4plus-anime.bin' -print -quit)"
@@ -188,6 +198,18 @@ jobs:
           echo 'Anime model files staged:'
           ls -lh app/src/main/assets/models/realesrgan_anime/model.*
           sha256sum app/src/main/assets/models/realesrgan_anime/model.*
+
+      - name: Bootstrap pinned Real-CUGAN Android SDK and 2x model variants
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/bootstrap-realcugan-sdk.sh
+          test -s app/src/main/assets/licenses/REALCUGAN_ANDROID_SDK_LICENSE.txt
+          test -s app/src/main/assets/licenses/REALCUGAN_MODEL_LICENSE.txt
+          test -s app/src/main/assets/licenses/REALCUGAN_NCNN_VULKAN_LICENSE.txt
+          test -s app/src/main/assets/licenses/GLSLANG_LICENSE.txt
+          test -s app/src/main/assets/licenses/LIBWEBP_COPYING.txt
+          test -s app/src/main/assets/licenses/STB_LICENSE.txt
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -213,6 +235,21 @@ jobs:
           gradle --no-daemon --stacktrace \
             -PncnnInstallRoot="$NCNN_ROOT" \
             :app:testDebugUnitTest :app:assembleDebug
+
+      - name: Verify APK metadata and local-only permissions
+        run: |
+          set -euo pipefail
+          debug_apk="$(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' -print -quit)"
+          test -n "$debug_apk"
+          AAPT="$ANDROID_HOME/build-tools/36.0.0/aapt"
+          test -x "$AAPT"
+          permissions="$("$AAPT" dump permissions "$debug_apk")"
+          if grep -q 'android.permission.INTERNET' <<< "$permissions"; then
+            echo 'Unexpected INTERNET permission found in merged APK manifest.' >&2
+            exit 1
+          fi
+          echo "$permissions"
+          "$AAPT" dump badging "$debug_apk" | grep -E "^package:|^sdkVersion:|^targetSdkVersion:"
 
       - name: Package versioned Debug APK
         env:
