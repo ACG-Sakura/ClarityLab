@@ -1,5 +1,12 @@
 # ClarityLab development roadmap
 
+## v0.2.21 — CI test compilation fix
+
+- [x] Correct `TilePlannerTest` to read `coreWidth` / `coreHeight` from `TileRegion`, not `AxisTile`.
+- [x] Keep production inference and adaptive tile scheduler unchanged.
+- [ ] Verify `:app:testDebugUnitTest` and arm64 Debug APK through GitHub Actions.
+
+
 ## v0.2.2 — adaptive performance and resource diagnostics
 
 - [x] Re-sample Android thermal status and process/system memory headroom between horizontal tile bands during long images.

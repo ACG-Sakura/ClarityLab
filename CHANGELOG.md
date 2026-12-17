@@ -1,3 +1,10 @@
+## 0.2.21 — 2026-12-09
+
+- Bumped Android `versionCode` from 18 to 19 and `versionName` from 0.2.2 to 0.2.21.
+- Fixed the v0.2.2 unit-test compilation failure in `TilePlannerTest`: `coreWidth` and `coreHeight` belong to `TileRegion`, not its `AxisTile` members (`x` / `y`). The assertions now read the dimensions from each `TileRegion`.
+- No production inference, adaptive tile scheduling, image output or UI behavior was changed in this build-fix patch.
+- GitHub Actions must confirm the complete unit-test suite and arm64 Debug APK build; no APK build is claimed by this source package.
+
 ## 0.2.2 — 2026-12-09
 
 - Advanced Android `versionCode` from 17 to 18 and `versionName` from 0.2.1 to 0.2.2.

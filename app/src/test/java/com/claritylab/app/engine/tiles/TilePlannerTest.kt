@@ -100,8 +100,8 @@ class TilePlannerTest {
         assertEquals(2, calls)
         assertTrue(tiles.all { it.x.readStart >= 0 && it.y.readStart >= 0 })
         assertTrue(tiles.all { it.x.readEnd <= 301 && it.y.readEnd <= 320 })
-        assertTrue(tiles.any { it.x.coreWidth == 128 })
-        assertTrue(tiles.any { it.y.coreHeight == 128 })
+        assertTrue(tiles.any { it.coreWidth == 128 })
+        assertTrue(tiles.any { it.coreHeight == 128 })
     }
 
 }
